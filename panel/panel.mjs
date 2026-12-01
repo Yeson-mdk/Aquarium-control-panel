@@ -29,6 +29,7 @@ import * as botscore from './botscore.mjs';
 import * as stickers from './stickers.mjs';
 import * as social from './social.mjs';
 import * as socialexp from './socialexp.mjs';
+import * as worldx from './worldx.mjs';
 import * as sky from './sky.mjs';
 import * as health from './health.mjs';
 import * as qq from './qq/index.mjs';
@@ -151,12 +152,15 @@ function serveStatic(res, p) {
  */
 // 局域网也能用：允许本机 + 内网/组网私网 IP 的 Host（10.x / 172.16-31.x / 192.168.x / 100.64-127.x）。
 // 公网域名和公网 IP 一律拒 —— 面板没有登录保护，只能内网用，别往公网转发。
-function hostOK(h) {
+function hostOK(h, allowServiceNames = false) {
   let s = String(h || '');
   if (s.startsWith('[') && s.includes(']')) s = s.slice(1, s.indexOf(']'));
   const c = s.lastIndexOf(':');
   if (c > 0 && s.indexOf(':') === c) s = s.slice(0, c);
   if (s === 'localhost' || s === '::1') return true;
+  // Docker 内网服务名：只给 /worldx/ 回调开，且仍要过 Bearer token 闸；
+  // 别的路径不认服务名，防 DNS rebinding。服务名只在 yangyu 网内可解析。
+  if (allowServiceNames && (s === 'yangyu-panel' || s === 'worldx')) return true;
   // 极空间远程访问（zconnect.cn）：官方账号门禁的中转，放行；其他公网域名依旧全拒
   if (s === 'zconnect.cn' || s.endsWith('.zconnect.cn')) return true;
   const parts = s.split('.');
@@ -170,13 +174,14 @@ function hostOK(h) {
   return n[0] === 127 || n[0] === 10 || (n[0] === 192 && n[1] === 168) || (n[0] === 172 && n[1] >= 16 && n[1] <= 31) || (n[0] === 100 && n[1] >= 64 && n[1] <= 127);
 }
 
-function allowed(req) {
-  if (!hostOK(req.headers.host)) return false;
+function allowed(req, path = '') {
+  const svc = path.startsWith('/worldx/');
+  if (!hostOK(req.headers.host, svc)) return false;
   if (req.method === 'GET') return true;
   const origin = String(req.headers.origin || '');
   if (origin) {
     const bare = origin.startsWith('http://') ? origin.slice(7) : origin.startsWith('https://') ? origin.slice(8) : origin;
-    if (!hostOK(bare)) return false;
+    if (!hostOK(bare, svc)) return false;
   }
   return String(req.headers['content-type'] || '').includes('application/json');
 }
@@ -313,12 +318,14 @@ const routes = {
   // 自动养号
   'GET /api/autopilot': async () => autopilotView(),
   'POST /api/autopilot/config': async (_q, b) => {
-    const { llmApiKey, qqAppId, qqAppSecret, qqOpenId, onebotToken, modelscopeToken, embeddingApiKey, amapKey, ...patch } = b;
+    const { llmApiKey, qqAppId, qqAppSecret, qqOpenId, onebotToken, modelscopeToken, embeddingApiKey, amapKey, worldxToken, ...patch } = b;
     if (typeof modelscopeToken === 'string' && modelscopeToken.trim()) writeSecrets({ modelscopeToken: modelscopeToken.trim() });
     if (typeof embeddingApiKey === 'string' && embeddingApiKey.trim()) writeSecrets({ embeddingApiKey: embeddingApiKey.trim() }); // 向量专用密钥，只存本机，留空不改
     if (typeof amapKey === 'string' && amapKey.trim()) writeSecrets({ amapKey: amapKey.trim() }); // 高德 Key（天气 + 经纬度），只存本机 secrets.json，留空不改
     if (typeof llmApiKey === 'string') writeSecrets({ llmApiKey: llmApiKey.trim() });
     if (typeof onebotToken === 'string' && onebotToken.trim()) writeSecrets({ onebotToken: onebotToken.trim() });
+    // WorldX 回调 token：存 secrets 不进 config（config 整份回传页面），留空不改
+    if (typeof worldxToken === 'string' && worldxToken.trim()) writeSecrets({ worldxToken: worldxToken.trim() });
     // QQ 提醒的凭证：只存本机 secrets.json，留空表示不改
     for (const [k, v] of Object.entries({ qqAppId, qqAppSecret, qqOpenId })) {
       if (typeof v === 'string' && v.trim()) writeSecrets({ [k]: v.trim() });
@@ -644,6 +651,22 @@ const routes = {
   },
   'POST /api/socialexp/remove': async (_q, b) => { if (!socialexp.remove(String(b.id || ''))) throw new Error('没这条'); return { list: socialexp.readExp().list }; },
 
+  // ── WorldX 线下小镇（阶段2 / 批次①）──────────────────────
+  // 面板侧状态查询：token 不回传（和 LLM key 一个规矩）
+  'GET /api/worldx': async () => worldx.status(),
+  // 小镇会话手动开关（批次①只给面板按钮用；自动排格留给批次②）。关总开关后一键回退 rest
+  'POST /api/worldx/start': async (_q, b) => worldx.startSession({ intent: String(b?.intent || ''), slot: { label: '面板手动' } }),
+  'POST /api/worldx/suspend': async (_q, b) => worldx.suspend({ reason: String(b?.reason || '号主叫停') }),
+  'POST /api/worldx/resume': async (_q, b) => worldx.resume({ intent: String(b?.intent || '') }),
+  // 下面这条是 WorldX 引擎的 tick 回调，不走 /api/ 前缀（外部回调，不是面板内部 API）。
+  // token 鉴权在 createServer 里统一做（见下方 /worldx/ 前置闸），role 校验在这里。
+  'POST /worldx/agent-decide': async (_q, b) => {
+    const cfg = readConfig().worldx || {};
+    if (cfg.enableWorldXSession !== true) return { action: 'wait', reason: 'disabled' };
+    if (String(b?.role || '') !== String(cfg.role || 'feiyu')) return { action: 'wait', reason: 'role_mismatch' };
+    return worldx.handleCallback(b);
+  },
+
   // QQ 提醒
   'POST /api/notify/test': async () => ({ ok: true, ...(await notify.sendOwner('🐟 测试一下：以后有要你审的东西，我会在这里叫你～')) }),
   'GET /api/notify': async () => notify.status(),
@@ -686,7 +709,7 @@ const routes = {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const p = url.pathname;
-  if (!allowed(req)) return json(res, 403, { error: 'forbidden' });
+  if (!allowed(req, p)) return json(res, 403, { error: 'forbidden' });
 
   if (req.method === 'GET' && !p.startsWith('/api/')) {
     if (p.startsWith('/stickers/')) { // 表情包预览：只放行 stickers 目录里的图片文件
@@ -700,6 +723,12 @@ const server = createServer(async (req, res) => {
     }
     if (serveStatic(res, p)) return;
     return json(res, 404, { error: 'not found' });
+  }
+  // WorldX 外部回调专用闸：Bearer token 必须对上 secrets.worldxToken，否则 401。
+  // 没配 token 时一律拒（_FAIL_CLOSED_）——总开关再怎么开，没配凭证就不让外部写记忆。
+  if (p.startsWith('/worldx/')) {
+    const auth = worldx.authBearer(req.headers.authorization, readSecrets().worldxToken);
+    if (!auth.ok) return json(res, 401, { error: 'unauthorized', reason: auth.reason });
   }
   const handler = routes[`${req.method} ${p}`];
   if (!handler) return json(res, 404, { error: 'not found' });

@@ -94,7 +94,7 @@ function backfill() {
     }));
 }
 
-function entry({ ts = nowIso(), kind, text, keys = [], imp = 3, src }) {
+function entry({ ts = nowIso(), kind, text, keys = [], imp = 3, src, domain, source }) {
   const e = {
     id: `${Date.parse(ts).toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     ts, kind, text: String(text).replace(/\s+/g, ' ').trim().slice(0, 200),
@@ -105,6 +105,11 @@ function entry({ ts = nowIso(), kind, text, keys = [], imp = 3, src }) {
   };
   // 原话锚点（记忆升级阶段一）：日结条目带上支撑它的原话片段，人工排查「她记的是不是编的」时对账用
   if (Array.isArray(src) && src.length) e.src = src.map((s) => String(s).slice(0, 80)).slice(0, 2);
+  // ── WorldX 阶段三·C：域标签（physical/digital）+ 来源标签（worldx/qq/bilibili）──
+  // 只在传了的时候存；旧条目不传就没有这两个字段，recall 时按「无 domain = digital」兜底。
+  // memdb 暂不加列、recall 不加权、scopeVisible 不管——physical 产 kind:'watch' 且不带 keys，天然不受 2.8 管辖。
+  if (domain) e.domain = String(domain).slice(0, 12);
+  if (source) e.source = String(source).slice(0, 12);
   return e;
 }
 

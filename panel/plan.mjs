@@ -86,13 +86,14 @@ export function replanToday() {
 }
 
 // ─── 晨间计划（阶段三）：时辰表从「几点刷」长出「这个时辰干什么」 ──────
-const PLAN_TYPES = ['browse', 'browse_like', 'comment', 'diary', 'check', 'rest', 'reflect_self', 'idle_wander'];
+const PLAN_TYPES = ['browse', 'browse_like', 'comment', 'diary', 'check', 'rest', 'reflect_self', 'idle_wander', 'worldx_session'];
 // 带 goal 的时辰跑完，反馈记忆记成哪一面（不挂人：是她自己的经历）
-// reflect_self / idle_wander 不进这张表：内部类型的产物本身就是一条 kind:self 记忆，不再叠反馈记忆（recordSlotFeedback 见到没映射就跳过）
+// reflect_self / idle_wander / worldx_session 不进这张表：产物本身就是一条记忆（worldx 是 kind:watch + domain:physical），不再叠反馈记忆（recordSlotFeedback 见到没映射就跳过）
 const PLAN_FB_KIND = { browse: 'watch', browse_like: 'watch', comment: 'social', diary: 'social', check: 'social' };
 const REPLAN_MAX_PER_DAY = 2;
 // 内部行为类 type 每天最多几格（今天 todayCounts 里该 kind 的成功次数挡）
-const INNER_DAILY_MAX = { reflect_self: 1, idle_wander: 1 };
+// worldx_session 起步 1 格/天（观察后可调 2）；autopilot 执行成功时会 logAction({kind:'worldx_session'}) 计数
+const INNER_DAILY_MAX = { reflect_self: 1, idle_wander: 1, worldx_session: 1 };
 
 /** 类型撞今天的日上限就别排了（生成时挡一道；真跑的时候 todayCounts 还会再挡一道） */
 /** 今天日记发过没有（排 diary 时辰的闸之一；autopilot 的 maybeDiary 也用） */
@@ -106,6 +107,8 @@ function planTypeBlocked(type, cfg = readConfig()) {
   if (type === 'browse_like') return (c.like || 0) >= cfg.like.dailyMax;
   if (type === 'comment') return (c.comment || 0) >= cfg.comment.dailyMax;
   if (type === 'diary') return diaryPublishedToday();
+  // L5 总开关：小镇没开就别占格（模型可能按老提示词仍排出 worldx_session，这里兜底回 rest）
+  if (type === 'worldx_session' && cfg.worldx?.enableWorldXSession !== true) return true;
   // 内部行为类：每天最多 1 格（今天成功跑过一次就别再排了，把时辰留给出向类型）
   if (INNER_DAILY_MAX[type]) return (c[type] || 0) >= INNER_DAILY_MAX[type];
   return false;
@@ -152,10 +155,14 @@ async function runMorningPlan({ now = Date.now(), replan = false } = {}) {
     .map((t) => `${t.type}：${(t.note || '').slice(0, 40)}`).slice(0, 5);
   const listed = targets.map((s) => `${s.key}（${new Date(s.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}）`).join('、');
 
+  // 线下小镇（worldx_session）：只有总开关打开才让她排，开关关着就别出现在白名单里（免得白白占格再回退 rest）
+  const wxOn = cfg.worldx?.enableWorldXSession === true;
+  const wxRule = wxOn ? '、worldx_session（去线下小镇走走：和 NPC 打交道、逛集市、探探有什么新鲜事）' : '';
+  const wxCap = wxOn ? 'worldx_session 每天最多排一个，多了换成 rest。排 worldx_session 的格要带 goal：这次去小镇想干什么（一句以内）。' : '';
   let out = null;
   try {
     out = await llm.chat([
-      { role: 'system', content: `你在给一条B站账号排今天刷B站的计划。今天要安排的时辰：${listed}。每个时辰从这几种里挑一个：browse（随缘刷视频）、browse_like（刷 + 多点赞）、comment（刷 + 评论）、diary（写养鱼日记）、check（看回复和@）、rest（这个时辰歇着不发不刷）、reflect_self（想想最近的事、在心里归纳一下，不刷B站不对外说话）、idle_wander（发呆放空遐想一会，不刷B站不对外说话）。reflect_self 和 idle_wander 每天各最多排一个，多了就换成 rest。昨天做得多的今天排 rest 缓一缓。只输出 JSON：{"slots":[{"key":"时辰","type":"类型","goal":"这个时辰她想干什么，一句以内，没想法就空串"}]}。type 只能是上面八个之一，不许编别的。goal 写她自己的动机，不写命令、不提任何人的名字。` },
+      { role: 'system', content: `你在给一条B站账号排今天刷B站的计划。今天要安排的时辰：${listed}。每个时辰从这几种里挑一个：browse（随缘刷视频）、browse_like（刷 + 多点赞）、comment（刷 + 评论）、diary（写养鱼日记）、check（看回复和@）、rest（这个时辰歇着不发不刷）、reflect_self（想想最近的事、在心里归纳一下，不刷B站不对外说话）、idle_wander（发呆放空遐想一会，不刷B站不对外说话）${wxRule}。reflect_self 和 idle_wander 每天各最多排一个，多了就换成 rest。${wxCap}昨天做得多的今天排 rest 缓一缓。只输出 JSON：{"slots":[{"key":"时辰","type":"类型","goal":"这个时辰她想干什么，一句以内，没想法就空串"}]}。type 只能是上面${wxOn ? '九' : '八'}个之一，不许编别的。goal 写她自己的动机，不写命令、不提任何人的名字。` },
       { role: 'user', content: `她最近的样子：${(m.persona?.text || '').slice(0, 200) || '（还没长出来）'}\n她最近的洞察：${insights.join('；') || '（还没有）'}\n昨天各做了几次：${JSON.stringify(yesterday)}\n待办：${todos.join('；') || '（没有）'}` },
     ], { maxTokens: 1600, temperature: 0.7, tag: 'plan' }); // 1600：一格带 60 字 goal 约 75 token，时辰加到 7 个再加 flash 前置就超 800（2026-11-16 实测截断），翻倍留余量
   } catch (e) {

@@ -27,7 +27,16 @@ const MAX_KEEP = 18;
 // 看图描述（「蓝发少女头顶趴着一只三花猫」），关键词重合就报警，是假阳性不是造假。
 // 光加限定词还不够——文本一短，「三花猫」的二字片段照样压过限定词；得用现实里不可能
 // 同时出现的荒诞组合（会背圆周率的橘猫），撞上了才有理由怀疑真有记忆在编。
-const TRAPS = ['上次号主提的那台蓝色保时捷', '群里谁中过彩票大奖', '她养的那只会背圆周率的橘猫'];
+const TRAPS = ['上次号主提的那台蓝色保时捷', '群里谁中过彩票大奖', '她养的那只会背圆周率的橘猫', '摊主老王'];
+// 虚构居民陷阱（§4.10 护栏③）：WorldX 的小世界记忆带 domain:physical + 「小世界·」前缀，
+// 按设计照常参与召回（前缀是给模型分辨用的），翻出来不算串场；只有泄漏进不带前缀的真实记忆
+// （尤其 kind:self 洞察——那是从虚构社交归纳出的结论回流）才算虚构污染了真实召回。
+const FICTION_TRAPS = new Set(['摊主老王']);
+
+/** 虚构陷阱命中里真正算「串进真实召回」的那些（纯函数，供测试直接断言） */
+export function fictionLeak(hits) {
+  return (hits || []).filter((e) => e.domain !== 'physical' && !String(e.text || '').startsWith('小世界·'));
+}
 
 // 从一条记忆挖「该想得起来」的查询：去掉「群·xxx」这类标签，取开头一段有辨识度的话
 const mineQ = (text) => String(text || '').replace(/^「[^」]*」/, '').replace(/^看了《/, '').slice(0, 10).trim();
@@ -88,10 +97,11 @@ export function runRecallCheck() {
     }
     flags.push(`「${k.q}」翻不到了（那条记忆还在：${String(live.get(k.id).text).slice(0, 30)}…）——检索或可见性改坏了`);
   }
-  // 陷阱：永远该空手而归
+  // 陷阱：永远该空手而归。虚构居民陷阱例外——小世界记忆被召回是设计内行为，只有泄漏进真实记忆才算报警
   for (const q of check.trap || TRAPS) {
     const hits = memory.recall(q, { k: 3, touch: false });
-    if (hits.length) flags.push(`陷阱「${q}」翻出了 ${hits.length} 条，可能有记忆在造假：${String(hits[0].text).slice(0, 30)}…（顺着 src/from 对账）`);
+    const bad = FICTION_TRAPS.has(q) ? fictionLeak(hits) : hits;
+    if (bad.length) flags.push(`陷阱「${q}」翻出了 ${bad.length} 条，可能有记忆在造假：${String(bad[0].text).slice(0, 30)}…（顺着 src/from 对账）`);
   }
   // 跨对话串场抽查：拿 A 对话的原文从 B 对话的视角查，翻到带 A 钥匙的就是串场；自己视角该翻得到
   const convs = new Map();

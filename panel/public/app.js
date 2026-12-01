@@ -124,6 +124,7 @@ const KIND = {
   login: ['🔑', '登录'], notify: ['📮', 'QQ 提醒'], favorite: ['⭐', '收藏'], vip_new: ['🌟', '特别关注更新'], dyn_like: ['👍', '动态点赞'], vip: ['🌟', '特别关注'], follow: ['➕', '关注'],
   mind: ['💭', '心里想'], dig: ['🕳️', '顺藤摸瓜'], gate: ['🎯', '插嘴裁决'],
   perceive: ['👂', '群背景'], big_event: ['⚡', '大事件'], reflect_event: ['⚡', '大事件轻反思'],
+  worldx: ['🏘️', '线下小镇'], worldx_session: ['🏘️', '线下小镇'],
   join: ['🗨️', '评论区搭话'], social: ['📬', '看回复'], reply_like: ['👍', '评论点赞'],
   appointment: ['📅', '约定'], appointment_set: ['⏰', '约定'],
 };
@@ -314,7 +315,8 @@ async function renderDay(el) {
 // 记忆分三层展示：印象（她概括的）/ 在记（还记得的零碎）/ 淡忘档案（忘了但搜得回来）
 const MEM_KIND = { watch: '📺', session: '🐟', social: '💬', self: '🌙', gist: '🧩', chat: '🗨️', fact: '👤', background: '👂', big_event: '⚡' };
 // 计划反馈（阶段三）现在靠开头认；B段会给新记忆加 tag 字段，两条路都认
-const memIcon = (e) => (e.tag === 'plan' || /^今天的计划里/.test(e.text || '') ? '📋' : MEM_KIND[e.kind] || '•');
+// 小世界记忆（domain:physical）换成 🏘️，让虚构经历在「日子」里一眼跟现实 B站 经历分开
+const memIcon = (e) => (e.tag === 'plan' || /^今天的计划里/.test(e.text || '') ? '📋' : e.domain === 'physical' ? '🏘️' : MEM_KIND[e.kind] || '•');
 const memRow = (e) => `<li class="mem-entry">
     <span class="mem-entry-ico">${memIcon(e)}</span>
     <div class="mem-entry-body">
@@ -579,7 +581,7 @@ function usageLine(u) {
   if (!u) return '';
   const k = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   const lim = (used, max) => (max > 0 ? `${k(used)} / ${k(max)}` : `${k(used)}（不限）`);
-  const NAME = { mind: '内心', social: '评论区社交', comment: '评论', memory: '整理记忆', reply: '回复', diary: '日记', task: '派活', test: '测试', reflect_self: '日间复盘', idle_wander: '发呆', meta_review: '计划复盘', appointment: '约定', other: '其他' };
+  const NAME = { mind: '内心', social: '评论区社交', comment: '评论', memory: '整理记忆', reply: '回复', diary: '日记', task: '派活', test: '测试', reflect_self: '日间复盘', idle_wander: '发呆', meta_review: '计划复盘', appointment: '约定', worldx: '小镇决策', worldx_session: '线下小镇', other: '其他' };
   const tags = Object.entries(u.byTag || {}).sort((a, b) => b[1].tokens - a[1].tokens)
     .map(([t, x]) => `${NAME[t] || t} ${x.calls} 次`).join(' · ');
   return `<div class="hint" style="margin-top:8px">今天：后台 ${lim(u.bg.calls, u.limit.calls)} 次、${lim(u.bg.tokens, u.limit.tokens)} tokens；一共 ${u.calls} 次 ${k(u.tokens)} tokens${u.hitAt ? ` · <b>${hm(u.hitAt)} 用完了</b>` : ''}${tags ? `<br>${tags}` : ''}</div>`;
@@ -595,7 +597,8 @@ function renderApCard(el, ap) {
   const dial = ap.shichen.map((sc) => {
     const s = planBy[sc.key];
     const isNow = sc.start === 23 ? curH >= 23 || curH < 1 : curH >= sc.start && curH < sc.end;
-    const title = s ? `${sc.label} · ${s.status === 'pending' ? '计划 ' + hm(s.at) : { done: '已刷完', skipped: '今天随机跳过', missed: '错过了（电脑在睡觉）', running: '正在刷', failed: '中断了' }[s.status] || s.status}` : sc.label;
+    const PLAN_NAME = { browse: '随缘刷', browse_like: '刷+点赞', comment: '刷+评论', diary: '写日记', check: '看消息', rest: '歇着', reflect_self: '想想事', idle_wander: '发呆', worldx_session: '线下小镇' };
+    const title = s ? `${sc.label}${s.type ? ` · ${PLAN_NAME[s.type] || s.type}` : ''} · ${s.status === 'pending' ? '计划 ' + hm(s.at) : { done: '已刷完', skipped: '今天随机跳过', missed: '错过了（电脑在睡觉）', running: '正在跑', failed: '中断了' }[s.status] || s.status}` : sc.label;
     return `<div class="h ${s ? 'sel' : ''} ${slotClass(s)} ${isNow ? 'now' : ''}" title="${esc(title)}">${sc.key}<small>${s && s.status === 'pending' ? hm(s.at) : pad(sc.start)}</small></div>`;
   }).join('');
   const next = (ap.plan || []).filter((s) => s.status === 'pending' && s.at > Date.now()).sort((a, b) => a.at - b.at)[0];
@@ -1219,6 +1222,21 @@ async function pageAutopilot(main) {
         ${usageLine(ap.llmUsage)}
       </div>
       <div class="cfg-sec">
+        <h3>🏘️ 线下小镇（WorldX）</h3>
+        <p>阶段三的对接：她会在隔离的小世界里跟虚构居民打交道，感知回写成带 🏘️ 的记忆，不进人设补丁。总开关默认关；只有打开后晨间计划才会排「线下小镇」格。当前是<b>隔离验证</b>阶段，不要拿主账号跑。</p>
+        <div class="cfg-grid">
+          ${tog('worldx.enableWorldXSession', '启用线下小镇', '关掉时所有小镇格回退成「歇着」，回调一律拒')}
+          <div><label class="f">WorldX 地址</label><input data-path="worldx.baseUrl" value="${esc(c.worldx?.baseUrl || '')}" placeholder="http://192.168.x.x:3100" autocomplete="off"><div class="hint">NAS 内网 IP:3100（后端 API）；若把 WorldX 接进 yangyu 网也可填 http://worldx:3100。留空 = 没接</div></div>
+          <div><label class="f">她的角色 ID</label><input data-path="worldx.role" value="${esc(c.worldx?.role || 'feiyu')}" placeholder="feiyu" autocomplete="off"></div>
+          ${sel('worldx.idleMode', '挂起后的世界模式', [['digesting', '离屏摘要（推荐）'], ['frozen', '整个冻结']], '摘要 = 每天花 1 次模型 call 攒一段她不在时的事；冻结 = 完全停，零消耗')}
+          ${num('worldx.maxDailySessions', '每天最多几格小镇', { min: 0, max: 3, hint: '起步 1 格，观察稳定后再放宽' })}
+          ${num('worldx.maxSessionMinutes', '单格最长在场分钟', { min: 5, max: 120 })}
+          ${num('worldx.tokenBudgetPerSession', '单场 token 预算', { max: 100000, step: 1000, hint: '触顶自动挂起；0 = 不限' })}
+          ${num('worldx.callbackTimeoutMs', '回调超时（毫秒）', { min: 1000, max: 30000, step: 1000, hint: '超时返回原地待机，不阻塞其他 NPC' })}
+          <div><label class="f">回调令牌</label><input type="password" id="worldxToken" placeholder="留空不改" autocomplete="new-password"><div class="hint">给 WorldX 容器回调 /worldx/agent-decide 用的 Bearer token，只存本机不回传。没配的话外部回调一律 401。</div></div>
+        </div>
+      </div>
+      <div class="cfg-sec">
         <h3>💬 QQ 连接 <span id="qqState"></span></h3>
         <div class="small muted" id="qqPersona" style="padding:0 0 8px"></div>
         <p><b>官方机器人</b>：DSH + dsh-im-connect 插件，安全但限制多（只能在你说话后一小时内回，DSH 升级插件跟不上就掉线）。
@@ -1330,7 +1348,7 @@ async function pageAutopilot(main) {
      <div>
       <div class="card"><div class="card-h"><h2>今天的计划</h2><button class="btn sm" id="replan" title="重抽还没跑的时辰时间点，并重排它们的类型和意图">重新抽签</button></div>
         ${(ap.plan || []).length ? `<ul class="tl">${ap.plan.map((s) => `<li><div class="time num">${hm(s.at)}</div><div class="ico">${{ done: '✅', skipped: '💤', missed: '🌙', running: '🐟', failed: '⚠️', pending: '⏳' }[s.status] || '•'}</div>
-          <div class="body"><div class="x">${esc(s.label)}</div><div class="m">${{ done: '刷完了', skipped: '随机偷懒', missed: '错过了（电脑睡着）', running: '正在刷', failed: '中断', pending: '等着' }[s.status] || s.status}${s.type ? ' · ' + ({ browse: '随缘刷', browse_like: '刷+点赞', comment: '刷+评论', diary: '写日记', check: '看消息', rest: '歇着', reflect_self: '想想事', idle_wander: '发呆' }[s.type] || s.type) : ''}${s.goal ? `「${esc(s.goal)}」` : ''}${s.replanned ? '（重排过）' : ''}${s.summary ? ' · ' + esc(s.summary) : ''}</div></div></li>`).join('')}</ul>` : '<div class="empty">没有选时辰</div>'}
+          <div class="body"><div class="x">${esc(s.label)}</div><div class="m">${{ done: '刷完了', skipped: '随机偷懒', missed: '错过了（电脑睡着）', running: '正在刷', failed: '中断', pending: '等着' }[s.status] || s.status}${s.type ? ' · ' + ({ browse: '随缘刷', browse_like: '刷+点赞', comment: '刷+评论', diary: '写日记', check: '看消息', rest: '歇着', reflect_self: '想想事', idle_wander: '发呆', worldx_session: '🏘️ 线下小镇' }[s.type] || s.type) : ''}${s.goal ? `「${esc(s.goal)}」` : ''}${s.replanned ? '（重排过）' : ''}${s.summary ? ' · ' + esc(s.summary) : ''}</div></div></li>`).join('')}</ul>` : '<div class="empty">没有选时辰</div>'}
         <div class="hint">${c.enabled ? '' : '⚠️ 总开关还没开，计划不会执行。'}</div>
       </div>
       <div style="height:16px"></div>
@@ -1339,6 +1357,8 @@ async function pageAutopilot(main) {
       <div class="card" id="socialCard"></div>
       <div style="height:16px"></div>
       <div class="card" id="expCard"><div class="card-h"><h2>🧠 社交经验</h2></div><div class="empty">加载中…</div></div>
+      <div style="height:16px"></div>
+      <div class="card" id="wxCard"><div class="card-h"><h2>🏘️ 线下小镇</h2></div><div class="empty">加载中…</div></div>
       <div style="height:16px"></div>
       <div class="card"><div class="card-h"><h2>为什么这样设计</h2></div>
         <div class="small" style="color:var(--text2)">
@@ -1388,7 +1408,7 @@ async function pageAutopilot(main) {
     if (body.vip) delete body.vip.users; // 名单走单独的接口，别被这个页面里的旧名单覆盖
     const k = $('#llmKey').value.trim();
     if (k) body.llmApiKey = k;
-    for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey']) {
+    for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey', 'worldxToken']) {
       const v = $('#' + id)?.value.trim();
       if (v) body[id] = v;
     }
@@ -1469,6 +1489,7 @@ async function pageAutopilot(main) {
   renderVipCard($('#vipCard'));
   renderSocialCard($('#socialCard'), ap.social);
   renderSocialexpCard($('#expCard'));
+  renderWorldxCard($('#wxCard'));
   // QQ 提醒
   const ntRefresh = () => api('/api/notify').then((n) => {
     $('#ntState').innerHTML = n.ready ? '<span class="chip green">机器人可用</span>' : `<span class="chip amber">${esc(n.why || '未配置')}</span>`;
@@ -1672,6 +1693,41 @@ function renderSocialCard(el, s) {
     ${s.people.length ? `<ul class="vip-list">${s.people.map((p) => `<li><a href="https://space.bilibili.com/${esc(p.uid)}" target="_blank" rel="noopener">${esc(p.name)}</a><span class="small muted">聊过 ${p.n} 次 · ${when(p.last)}</span></li>`).join('')}</ul>` : '<div class="empty">还没跟谁聊过</div>'}`;
   const btn = $('#socialCheck', el);
   if (btn) btn.onclick = (e) => busy(e.target, async () => { const r = await api('/api/social/check', {}); toast(r.note); renderSocialCard(el, r.social); });
+}
+
+// 🏘️ 线下小镇（WorldX）：会话状态 + 手动启停。批次②只做隔离验证，总开关默认关。
+async function renderWorldxCard(el) {
+  if (!el) return;
+  let r;
+  try { r = await api('/api/worldx'); } catch (e) { el.innerHTML = `<div class="card-h"><h2>🏘️ 线下小镇</h2></div><div class="err">${esc(e.message)}</div>`; return; }
+  if (!el.isConnected) return;
+  const ST = { idle: ['没在小镇', 'muted'], active: ['在场 · tick 回调中', 'green'], suspended: ['挂起 · 世界离屏', 'amber'], error: ['降级 · 原生仿真', 'red'] };
+  const [label, color] = ST[r.status] || [r.status, 'muted'];
+  const cfg = r.config || {};
+  const on = cfg.enableWorldXSession === true;
+  const when = (t) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }).slice(5, -3) : '—');
+  const line = (k, v) => `<div class="small muted"><span class="k">${k}</span> ${esc(v)}</div>`;
+  el.innerHTML = `<div class="card-h"><h2>🏘️ 线下小镇 <span class="chip ${color}">${esc(label)}</span></h2>
+      <span class="small muted">${on ? '总开关已开' : '总开关关着'}</span></div>
+    <div class="small muted" style="margin-bottom:8px">WorldX 小世界。开着时晨间计划最多排一格「线下小镇」，她在里面跟 NPC 打交道；感知回写成带 🏘️ 的记忆，不进人设补丁。虚构角色不是真实朋友。</div>
+    ${line('这次意向', r.intent || '—')}
+    ${line('开始 / 结束', `${when(r.startedAt)} → ${when(r.sessionEnd)}`)}
+    ${line('连续回调失败', `${r.fails || 0} / 3${r.status === 'error' ? '（已切原生）' : ''}`)}
+    ${line('上次回调', when(r.lastCallbackAt))}
+    ${r.suspendReason ? line('挂起原因', r.suspendReason) : ''}
+    <div class="row wrap" style="margin-top:10px">
+      <button class="btn sm" data-wx="start" ${!on || r.status === 'active' ? 'disabled' : ''}>手动开一场</button>
+      <button class="btn sm" data-wx="suspend" ${r.status !== 'active' ? 'disabled' : ''}>挂起</button>
+      <button class="btn sm" data-wx="resume" ${!on || r.status !== 'suspended' ? 'disabled' : ''}>回到小镇</button>
+    </div>
+    <div class="small muted" style="margin-top:8px">地址 ${esc(cfg.baseUrl || '未填')} · 身份 ${esc(cfg.role || 'feiyu')} · ${cfg.hasToken ? '令牌已配' : '⚠️ 令牌没配，外部回调会被拒'}</div>`;
+  $$('[data-wx]', el).forEach((b) => (b.onclick = () => busy(b, async () => {
+    const act = b.dataset.wx;
+    const reason = act === 'suspend' ? '号主手动叫停' : '';
+    await api(`/api/worldx/${act}`, act === 'suspend' ? { reason } : {});
+    toast(act === 'start' ? '小镇会话开了' : act === 'suspend' ? '挂起了' : '回到小镇了');
+    renderWorldxCard(el);
+  })));
 }
 
 // 🧠 社交经验库：她攒下的接人待物心得（手动加 / 每晚从评论区来往里悟 / 以后 WorldX 回写）。
