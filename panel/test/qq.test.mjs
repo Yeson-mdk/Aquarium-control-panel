@@ -998,6 +998,22 @@ test('send_selfie：糊弄池=备注写了 send_selfie 的那几张，代码随�
     for (const f of readdirSync(STICKERS)) if (!before.has(f)) rmSync(join(STICKERS, f));
   }
 });
+test('pickSelfie 洗牌袋：一轮之内每张恰好一次不扎堆；池子变了整袋重洗', async () => {
+  const tools = await import('../qq/tools.mjs');
+  const pool1 = ['bag_甲', 'bag_乙', 'bag_丙'];
+  const counts = {};
+  for (let i = 0; i < 9; i++) {
+    const p = tools.pickSelfie(pool1);
+    assert.ok(pool1.includes(p), '只从池里抽');
+    counts[p] = (counts[p] || 0) + 1;
+  }
+  assert.deepEqual(Object.values(counts).sort(), [3, 3, 3], '9 次=3 个整轮，每张恰好 3 次（独立随机做不到的严格平均）');
+  const pool2 = [...pool1, 'bag_丁'];
+  const picks = new Set();
+  for (let i = 0; i < 8; i++) picks.add(tools.pickSelfie(pool2));
+  assert.ok(picks.has('bag_丁'), '池子加了新图（key 变了）整袋重洗，新图进得来');
+  assert.ok([...picks].every((p) => pool2.includes(p)), '重洗后仍只出池里的');
+});
 test('send_sticker 不许点名糊弄图：备注带 send_selfie 的只能走 send_selfie 随机（提示词说了不算，要有硬闸）', async () => {
   const { readdirSync, rmSync, writeFileSync, readFileSync } = await import('node:fs');
   const { join } = await import('node:path');

@@ -658,6 +658,16 @@ const routes = {
   'POST /api/worldx/start': async (_q, b) => worldx.startSession({ intent: String(b?.intent || ''), slot: { label: '面板手动' } }),
   'POST /api/worldx/suspend': async (_q, b) => worldx.suspend({ reason: String(b?.reason || '号主叫停') }),
   'POST /api/worldx/resume': async (_q, b) => worldx.resume({ intent: String(b?.intent || '') }),
+  // ── 世界推进意图 + 她的状态（批次③.5：小镇专属页用；走面板代理，不暴露 WorldX 地址与令牌）──
+  'GET /api/worldx/world': async () => { try { return { ok: true, ...(await worldx.worldStatus()) }; } catch (e) { return { ok: false, error: e.message }; } },
+  'POST /api/worldx/world/start': async () => { try { return { ok: true, ...(await worldx.worldRun()) }; } catch (e) { return { ok: false, error: e.message }; } },
+  'POST /api/worldx/world/pause': async () => { try { return { ok: true, ...(await worldx.worldPause()) }; } catch (e) { return { ok: false, error: e.message }; } },
+  'POST /api/worldx/world/interval': async (_q, b) => { try { return { ok: true, ...(await worldx.worldSetInterval({ ms: b?.ms })) }; } catch (e) { return { ok: false, error: e.message }; } },
+  'POST /api/worldx/world/tick': async () => { try { return { ok: true, ...(await worldx.worldTick()) }; } catch (e) { return { ok: false, error: e.message }; } },
+  'GET /api/worldx/her': async () => { try { return { ok: true, ...(await worldx.herStatus()) }; } catch (e) { return { ok: false, error: e.message }; } },
+  'GET /api/worldx/her/events': async () => { try { return { ok: true, ...(await worldx.herTimeline()) }; } catch (e) { return { ok: false, error: e.message, list: [], mine: [] }; } },
+  // 名字表（批次③.6 可读化）：{ locations: {id:中文名}, actors: {id:名字} }，页面拿它把英文 id 翻成人话
+  'GET /api/worldx/map': async () => { try { return { ok: true, ...(await worldx.worldMap()) }; } catch (e) { return { ok: false, error: e.message, locations: {}, actors: {} }; } },
   // 下面这条是 WorldX 引擎的 tick 回调，不走 /api/ 前缀（外部回调，不是面板内部 API）。
   // token 鉴权在 createServer 里统一做（见下方 /worldx/ 前置闸），role 校验在这里。
   'POST /worldx/agent-decide': async (_q, b) => {

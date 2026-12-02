@@ -53,21 +53,105 @@ export function status() {
   };
 }
 
-/** WorldX HTTP 客户端：Bearer + 独立超时。fetchFn 注入给测试 */
-export async function post(path, body, { fetchFn = fetch, timeout = TIMEOUT(), base = WX_BASE(), token = WX_TOKEN() } = {}) {
+/** WorldX HTTP 客户端：Bearer + 独立超时。fetchFn 注入给测试。
+ *  批次③.5：加 method 入参，GET（读推进状态/她在干什么）与 POST（会话/意图控制）共用一条通道 */
+export async function post(path, body, { fetchFn = fetch, timeout = TIMEOUT(), base = WX_BASE(), token = WX_TOKEN(), method = 'POST' } = {}) {
   if (!base) throw new Error('还没配 WorldX 地址（面板「WorldX」里填 baseUrl）');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
     const res = await fetchFn(`${base}${path}`, {
-      method: 'POST',
+      method,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify(body),
+      body: method === 'GET' || body === undefined ? undefined : JSON.stringify(body),
       signal: ctrl.signal,
     });
     if (!res.ok) throw new Error(`WorldX ${path} 返回 ${res.status}`);
     return await res.json().catch(() => ({}));
   } finally { clearTimeout(timer); }
+}
+
+// ── 世界推进意图（批次③.5：面板是真相源，浏览器前端轮询跟随）──
+
+/** 读自动推进意图：{ auto, tickIntervalMs, updatedAt } */
+export async function worldStatus(opts = {}) {
+  return post('/role/auto-intent', undefined, { ...opts, method: 'GET' });
+}
+
+/** 启动世界（面板手动「启动世界」按钮） */
+export async function worldRun(opts = {}) {
+  return post('/role/auto-intent', { auto: true }, opts);
+}
+
+/** 暂停世界（只停世界钟，不动 pause.json、不动 B站） */
+export async function worldPause(opts = {}) {
+  return post('/role/auto-intent', { auto: false }, opts);
+}
+
+/** 调 tick 间隔（毫秒，2s~5min；WorldX 侧会拒野值） */
+export async function worldSetInterval({ ms }, opts = {}) {
+  return post('/role/auto-intent', { tickIntervalMs: Math.round(Number(ms) || 0) }, opts);
+}
+
+/** 手动推进一步（调试用，等价浏览器里的「步进」按钮） */
+export async function worldTick(opts = {}) {
+  return post('/api/simulation/tick', {}, opts);
+}
+
+// ── 她的状态（专属页「她在干什么」实时卡，走面板代理，不暴露 token/跨域）──
+
+/** 她：地点/当前动作/情绪/今日计划。顺手把 location id 翻成中文显示名（locationName），页面直接用 */
+export async function herStatus(opts = {}) {
+  const h = await post(`/api/characters/${encodeURIComponent(ROLE())}`, undefined, { ...opts, method: 'GET' });
+  try {
+    const maps = await nameMap(opts);
+    if (h?.state?.location) h.state.locationName = maps.locations[h.state.location] || h.state.location;
+  } catch { /* 名字表是锦上添花，失败不影响主数据 */ }
+  return h;
+}
+
+/** 她最近的 10 条事件流 */
+export async function herEvents(opts = {}) {
+  return post(`/api/events?actorId=${encodeURIComponent(ROLE())}&limit=10`, undefined, { ...opts, method: 'GET' });
+}
+
+/**
+ * 她的时间线 = 面板记的决策流（她说了什么/去了哪，第一人称）+ WorldX 原生事件流。
+ * WorldX 的 /api/events 只有引擎类型名（dialogue/movement，没有内容），她真正想说什么
+ * 只有面板知道——页面以决策流为主、世界事件为辅。
+ */
+export async function herTimeline(opts = {}) {
+  const list = await herEvents(opts);
+  return { list, mine: readState().worldx?.decisions || [] };
+}
+
+// ── 名字表（可读化）：WorldX 回调里的 location/actor 都是英文 id（viewing_platform、chenbo），
+// 直接写进记忆、显示在页面上没法读。这里拿 /api/world/locations + /api/characters 的中文显示名
+// 建一张 id→名 的表。世界内容只在重新 select 时才变，缓存 10 分钟足够；拉不到就用旧表，再没有就原样显示 id。
+let nameMapCache = { at: 0, locations: {}, actors: {} };
+const MAP_TTL = 10 * 60_000;
+const pickNames = (list) => Object.fromEntries((Array.isArray(list) ? list : [])
+  .map((x) => [x?.id, x?.name || x?.nickname]).filter(([k, v]) => k && v));
+
+async function nameMap(opts = {}) {
+  if (Date.now() - nameMapCache.at < MAP_TTL) return nameMapCache;
+  try {
+    const [locs, chars] = await Promise.all([
+      post('/api/world/locations', undefined, { ...opts, method: 'GET' }),
+      post('/api/characters', undefined, { ...opts, method: 'GET' }),
+    ]);
+    nameMapCache = { at: Date.now(), locations: pickNames(locs), actors: pickNames(chars) };
+  } catch {
+    // 失败也别每 tick 连打两发：把时间戳拨到半分钟前，下轮再试
+    nameMapCache.at = Date.now() - MAP_TTL / 2;
+  }
+  return nameMapCache;
+}
+
+/** 强制刷新名字表（面板 /api/worldx/map 代理用） */
+export async function worldMap(opts = {}) {
+  nameMapCache.at = 0;
+  return nameMap(opts);
 }
 
 // ── 会话启停（状态机 idle → active → suspended → idle/error）──
@@ -91,8 +175,8 @@ export async function startSession({ slot, intent, now = Date.now(), fetchFn, po
         intent: intent || '', fails: 0,
       },
     });
-    logAction({ kind: 'plan', source: 'worldx', detail: `🏘️ 去小镇走走：${intent || '随便逛逛'}` });
-    if (Array.isArray(res?.missedEvents) && res.missedEvents.length) ingestMissed(res.missedEvents);
+    logAction({ kind: 'worldx', source: 'worldx', detail: `🏘️ 去小镇走走：${intent || '随便逛逛'}` });
+    if (Array.isArray(res?.missedEvents) && res.missedEvents.length) void ingestMissed(res.missedEvents).catch(() => { });
     return { ok: true, summary: `小镇会话开启：${intent || ''}` };
   } catch (e) {
     logAction({ kind: 'error', source: 'worldx', ok: false, error: e.message, detail: `小镇会话没开成：${e.message}` });
@@ -118,7 +202,7 @@ export async function suspend({ reason = '', now = Date.now(), fetchFn, postFn }
         suspendedAt: now, suspendReason: reason,
       },
     });
-    logAction({ kind: 'plan', source: 'worldx', detail: `🏘️ 小镇会话挂起（${reason}），世界切${idleMode === 'frozen' ? '冻结' : '离屏摘要'}模式` });
+    logAction({ kind: 'worldx', source: 'worldx', detail: `🏘️ 小镇会话挂起（${reason}），世界切${idleMode === 'frozen' ? '冻结' : '离屏摘要'}模式` });
     return { ok: true, summary: `挂起：${reason}` };
   } catch (e) {
     writeState({
@@ -149,8 +233,8 @@ export async function resume({ intent, now = Date.now(), fetchFn, postFn } = {})
       },
     });
     if (res?.digest) ingestDigest(String(res.digest));
-    if (Array.isArray(res?.missedEvents) && res.missedEvents.length) ingestMissed(res.missedEvents);
-    logAction({ kind: 'plan', source: 'worldx', detail: `🏘️ 回到小镇：${intent || st.worldx?.intent || '接着逛逛'}` });
+    if (Array.isArray(res?.missedEvents) && res.missedEvents.length) void ingestMissed(res.missedEvents).catch(() => { });
+    logAction({ kind: 'worldx', source: 'worldx', detail: `🏘️ 回到小镇：${intent || st.worldx?.intent || '接着逛逛'}` });
     return { ok: true, summary: '小镇会话已恢复' };
   } catch (e) {
     logAction({ kind: 'error', source: 'worldx', ok: false, error: e.message, detail: `小镇会话没恢复：${e.message}` });
@@ -167,7 +251,7 @@ export async function fallbackToNative({ now = Date.now(), fetchFn, postFn } = {
     ...readState(), // 上面 post 期间可能有别的写入，重读一次
     worldx: { ...st.worldx, status: 'error', fallbackAt: now },
   });
-  logAction({ kind: 'plan', source: 'worldx', ok: false, detail: '🏘️ 小镇角色切回原生 Simulation（降级）' });
+  logAction({ kind: 'worldx', source: 'worldx', ok: false, detail: '🏘️ 小镇角色切回原生 Simulation（降级）' });
 }
 
 // ── tick 回调：/worldx/agent-decide 的核心 ────────────────────
@@ -210,8 +294,10 @@ export async function handleCallback(body, { brainApi, now = Date.now(), fetchFn
 
   const decide = brainApi || (await import('./qq/brain.mjs')).worldDecide;
   try {
-    // 1. 感知 → 记忆（状态照常进，带前缀 + physical 域标签，不带 keys）
-    const observations = perceptionToMemory(body?.perception);
+  // 1. 感知 → 记忆（状态照常进，带前缀 + physical 域标签，不带 keys）
+  //    写之前先拿名字表：英文 id 翻成中文显示名再落库，记忆和喂给大脑的观察都可读
+  const maps = await nameMap({ fetchFn });
+  const observations = perceptionToMemory(body?.perception, { maps, role: ROLE() });
     if (!dialogueOnly) {
       for (const obs of observations) {
         memory.add({
@@ -236,10 +322,27 @@ export async function handleCallback(body, { brainApi, now = Date.now(), fetchFn
       cfg.callbackTimeoutMs || TIMEOUT(),
     );
     const out = normalizeAction(action);
+    // 引擎菜单白名单：模型编的目标直接作废成 wait，不记决策流也不落记忆
+    if (bogusTarget(out, body?.perception?.context?.actionMenu)) {
+      logAction({ kind: 'worldx', source: 'worldx', detail: `⏭ 决策目标「${out.target}」不在引擎菜单里，作废待机` });
+      out.action = 'wait';
+      out.content = '';
+      out.target = '';
+    }
+    // 她自己的决策 → 记忆（只记 speak：她说的原话比引擎动作名有记忆价值得多）；
+    // 全部动作（除 wait）进决策流，小镇页「她在干什么」直接显示她说的话，不再显示 dialogue/movement 这种类型名
+    const dText = decisionText(out, maps, body?.perception?.location || '');
     const fresh = readState();
+    const prevDecisions = Array.isArray(fresh.worldx?.decisions) ? fresh.worldx.decisions : [];
+    const decisions = decisionTextNew(prevDecisions, dText)
+      ? [{ at: body?.simTime || new Date(now).toISOString(), act: out.action, text: dText, said: out.action === 'speak' ? out.content : '' }, ...prevDecisions].slice(0, 40)
+      : prevDecisions;
+    if (!dialogueOnly && out.action === 'speak' && dText) {
+      memory.add({ kind: 'watch', domain: 'physical', source: 'worldx', imp: 2, text: `${PREFIX}${dText}`, keys: [] });
+    }
     writeState({
       ...fresh,
-      worldx: { ...fresh.worldx, fails: 0, lastCallbackAt: body?.simTime || new Date(now).toISOString() },
+      worldx: { ...fresh.worldx, fails: 0, lastCallbackAt: body?.simTime || new Date(now).toISOString(), decisions },
     });
     return out;
   } catch (e) {
@@ -260,6 +363,19 @@ function withTimeout(p, ms) {
 }
 
 /** 只认白名单动作，缺字段补空；模型胡说也回合法的 wait */
+/**
+ * 决策目标白名单：actionMenu 是引擎给的「此刻真实存在的地点/人/物件」，模型偶发会编一个
+ * 看着像但其实不存在的 id（实测 camera_spot）。编的目标引擎那边 resolveId 落空、原地散步，
+ * 面板这边却记了条假动作，两边就对不上了。菜单里没有的目标一律作废。
+ * 只做 includes：菜单同时写了中文名和英文 id，两种都可放行；没菜单（dialogue/测试）时不拦。
+ */
+export function bogusTarget(out, menu) {
+  const m = String(menu || '').trim();
+  const t = String(out?.target || '').trim();
+  if (!m || !t || out?.action === 'wait' || out?.action === 'idle') return false;
+  return !m.includes(t);
+}
+
 function normalizeAction(a) {
   const OK = new Set(['speak', 'move', 'explore', 'take', 'wait']);
   const type = String(a?.action || '').toLowerCase();
@@ -273,6 +389,33 @@ function normalizeAction(a) {
   return { action, content, target };
 }
 
+/**
+ * 她的决策 → 可读的一句话（记忆 + 小镇页决策流共用）。
+ * 引擎回显只有残缺的动作名（「和char_xxx聊天」「前往main_area」），她真正说了什么、要去哪，
+ * 只有面板的回调结果知道——记忆里「她自己想的内容」从这里来，不从引擎事件来。
+ * wait 不产出（发呆不值得记）；id 照例翻显示名。
+ */
+function decisionText(out, maps = {}, location = '') {
+  const L = maps.locations || {}, A = maps.actors || {};
+  const where = L[location] || location || '';
+  const tgt = A[out.target] || out.target || '';
+  switch (out.action) {
+    case 'speak': {
+      const said = `对${tgt && tgt !== out.content ? tgt : '旁边的人'}说：「${out.content}」`;
+      return where && !said.includes(where) ? `我在${where}，${said}` : `我${said}`;
+    }
+    case 'move': return `我走去${L[out.target] || out.target || '别处'}`;
+    case 'explore': return `我在${where || '附近'}四处看了看`;
+    case 'take': return `我拿起了${out.target || '点东西'}`;
+    default: return '';
+  }
+}
+
+/** 决策流去重：和上一条一模一样就不记（页面和记忆都少一堆复读） */
+function decisionTextNew(list, text) {
+  return text && (!list.length || list[0].text !== text);
+}
+
 // ── 感知转记忆 / 缺席期产物 ───────────────────────────────────
 
 /** 事件严重度：冲突高、日常低。只估个大概，imp 不参与检索权重 */
@@ -283,23 +426,82 @@ function estimateImp(evt) {
   return 1;
 }
 
-/** 一条事件翻成她亲眼看到的一句话；location 只在没提到时补，免得每条都「在集市在集市」 */
-function formatEvent(evt, location) {
-  const actor = String(evt?.actor || evt?.who || '').trim();
-  const content = String(evt?.content || evt?.text || evt?.detail || '').replace(/\s+/g, ' ').trim();
-  if (!content) return '';
-  const where = location && !content.includes(String(location)) ? `在${location}` : '';
-  return `${where}${actor ? `${where ? '，' : ''}${actor}` : ''}：${content}`.replace(/^：/, '');
+// 15 分钟去重表：同一句话/同一件事每个 tick 都会重发一遍，不拦的话记忆流全是复读机
+const recentSeen = new Map(); // text → 首次见到的时间戳
+const SEEN_TTL = 15 * 60_000;
+function seenRecently(text, seen = recentSeen, now = Date.now()) {
+  if (seen.size > 800) for (const [k, t] of seen) { if (now - t > SEEN_TTL) seen.delete(k); else break; }
+  if ((now - (seen.get(text) || 0)) < SEEN_TTL) return true;
+  seen.set(text, now);
+  return false;
 }
 
-/** 感知包 → 记忆条目（纯函数，导出供测）。events 最多 5 条；正文带「小世界·」前缀 */
-export function perceptionToMemory(perception) {
+/**
+ * 噪音过滤：WorldX 每个 tick 都会发一堆不值得记的流水账（实测 2026-12-01）。
+ *  - 动作生命周期事件（action_start / action_end）：引擎的机械回执
+ *  - NPC 动作状态（「正在help_water_the_plot」/ 裸的 snake_case 动作 id）：
+ *    这是「他此刻在干什么」的进度条，不是话；type 还常带 dialogue，曾被当成台词记进记忆
+ *  - 她自己的动作回显（actor === role）：她做了什么由面板的决策记录负责（decisionText），
+ *    引擎回显只有残缺的动作名（「和char_xxx聊天」），两头都记还会重复
+ */
+function noteworthy(evt, role = '') {
+  const type = String(evt?.type || '');
+  const content = String(evt?.content || evt?.text || evt?.detail || '').trim();
+  if (!content) return false;
+  if (/action_(start|end)$/.test(type) || /^(action_(start|end))$/.test(content)) return false;
+  if (/^正在[\w\-\s]{0,40}$/.test(content) && /[a-z]/i.test(content)) return false; // 「正在xxx」进度条
+  if (/^[a-z]+(_[a-z]+)+$/.test(content)) return false; // 裸 snake_case 动作 id（post_dialogue 这类）
+  if (role && String(evt?.actor || evt?.who || evt?.actorId || '').trim() === role) return false;
+  return true;
+}
+
+/**
+ * 一条事件翻成她亲眼看到的一句话（可读化）：
+ *  - actor / location 的英文 id 翻成世界里的中文显示名（maps 由 nameMap 提供），翻不到原样显示 id
+ *  - 对话类事件（type 带 dialogue/talk）用「」引台词；其余当见闻直接接
+ *  - 正文里出现的 id（地点/人名）也顺手翻掉（「前往main_area」→「前往主区域」）
+ *  - location 只在正文没提到时补，免得每条都「在集市在集市」；正文已含人名就不再前缀人名
+ */
+function formatEvent(evt, location, maps = {}, role = '') {
+  const L = maps.locations || {}, A = maps.actors || {};
+  const raw = String(evt?.actor || evt?.who || evt?.actorId || '').trim();
+  const myName = role ? (A[role] || role) : '';
+  const actor = !raw ? '' : raw === role ? '我' : (A[raw] || raw);
+  let content = String(evt?.content || evt?.text || evt?.detail || '').replace(/\s+/g, ' ').trim();
+  // 正文里出现的 id 翻成显示名；长的先换，防止 main_area 抢了 main_area_pier 的前缀
+  for (const [id, name] of Object.entries({ ...L, ...A }).sort((a, b) => b[0].length - a[0].length)) {
+    if (id && content.includes(id)) content = content.split(id).join(name);
+  }
+  if (!content) return '';
+  const locName = L[location] || location || '';
+  const where = locName && !content.includes(locName) ? `在${locName}` : '';
+  const talky = /dialogue|talk|chat|对话|发言/i.test(String(evt?.type || ''));
+  const body = talky ? `说：「${content}」` : content;
+  // 正文已经是整句、自带人名（动作事件常这样）就不再前缀，免得「陈伯，陈伯在修渔网」
+  const mentioned = actor && content.includes(actor === '我' ? myName : actor);
+  if (mentioned) return where ? `${where}，${content}` : content;
+  const head = [where, actor].filter(Boolean).join('，');
+  if (!head) return body;
+  // 有人名时话头直接接动词（「在集市，陈伯说：」）；没人名时补逗号（「在集市，天色暗了」）
+  return actor ? `${head}${body}` : `${head}，${body}`;
+}
+
+/** 感知包 → 记忆条目（纯函数，导出供测）。
+ *  先过滤噪音（noteworthy）、15 分钟去重（seen 可注入），再翻名字；最多 5 条；
+ *  正文带「小世界·」前缀（护栏，mind.mjs 据此隔离虚构） */
+export function perceptionToMemory(perception, { maps = {}, role = '', seen } = {}) {
   const location = String(perception?.location || '');
   const events = Array.isArray(perception?.events) ? perception.events : [];
-  return events
-    .map((e) => ({ text: `${PREFIX}${formatEvent(e, location)}`, imp: estimateImp(e) }))
-    .filter((o) => o.text.length > PREFIX.length + 1)
-    .slice(0, MAX_OBS);
+  const out = [];
+  for (const e of events) {
+    if (out.length >= MAX_OBS) break;
+    if (!noteworthy(e, role)) continue;
+    const body = formatEvent(e, location, maps, role);
+    if (!body || body.length <= 1) continue;
+    if (seenRecently(body, seen)) continue;
+    out.push({ text: `${PREFIX}${body}`, imp: estimateImp(e) });
+  }
+  return out;
 }
 
 /** 带心得性质的事件 → 社交经验（source='wx'）。只收对话悟出的处世战术，不收流水账 */
@@ -311,10 +513,11 @@ function socialTips(perception) {
     .filter((t) => t.length >= 8 && t.length <= 80);
 }
 
-/** 缺席期的逐事件回放：走同一条感知转记忆链 */
-export function ingestMissed(events) {
+/** 缺席期的逐事件回放：走同一条感知转记忆链（带名字表，一样可读） */
+export async function ingestMissed(events, opts = {}) {
   let n = 0;
-  for (const o of perceptionToMemory({ events, location: '' })) {
+  const maps = await nameMap(opts);
+  for (const o of perceptionToMemory({ events, location: '' }, { maps, role: ROLE() })) {
     memory.add({ kind: 'watch', domain: 'physical', source: 'worldx', imp: o.imp, text: o.text, keys: [] });
     n++;
   }
@@ -329,6 +532,6 @@ export function ingestDigest(digest) {
     kind: 'watch', domain: 'physical', source: 'worldx', imp: 2,
     text: `${PREFIX}缺席期间镇上的事：${text}`, keys: [],
   });
-  if (e) logAction({ kind: 'plan', source: 'worldx', detail: '🏘️ 回到小镇，听说了一些她不在时的事' });
+  if (e) logAction({ kind: 'worldx', source: 'worldx', detail: '🏘️ 回到小镇，听说了一些她不在时的事' });
   return e;
 }

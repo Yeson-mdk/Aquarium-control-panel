@@ -68,6 +68,24 @@ export const PUBLIC_TOOLS = ['send_sticker', 'send_selfie', 'save_sticker', 'sen
 // 池子不写死名单：notes.json 里备注带了「send_selfie」的那几张就是糊弄图——加自拍=丢图+写备注，不用改代码
 export const selfiePool = () => Object.entries(stickerNotes()).filter(([, w]) => w.includes('send_selfie')).map(([n]) => n);
 
+// 抽取用「洗牌袋」而不是每发独立随机：池子就三四张，独立随机会扎堆（刚发过的又中，连着两张同一张也不稀奇），
+// 号主看着就像「怎么老是这张」。洗牌袋=把池子打乱成一队逐张发，发完一轮再洗一轮——
+// 一轮之内每张恰好出现一次（分布严格平均），顺序又是随机的，不觉得在按列表轮播。
+// 池子变了（加/删图、改备注）就整袋重洗。袋在内存里，重启从头洗，无所谓。
+let selfieBag = [];
+let selfieBagKey = '';
+export function pickSelfie(pool) {
+  const key = [...pool].sort().join(',');
+  if (key !== selfieBagKey) { selfieBagKey = key; selfieBag = shuffleBag(pool); }
+  if (!selfieBag.length) selfieBag = shuffleBag(pool);
+  return selfieBag.pop();
+}
+function shuffleBag(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
 // ─── 工具 ──────────────────────────────────────────────────
 function stickerNames() {
   try { return readdirSync(STICKERS).filter((f) => /\.(png|jpe?g|gif)$/i.test(f)).map((f) => f.slice(0, f.lastIndexOf('.'))).sort(); } catch { return []; }
@@ -320,7 +338,7 @@ export async function runTool(name, args, out) {
         try { logAction({ kind: 'qq', source: 'bot', ok: false, detail: '🤳 有人要自拍，但糊弄池是空的：notes.json 里没有「文件存在 + 备注 带 send_selfie」的图——去面板表情包页检查图在不在、自拍池勾了没' }); } catch { /* 日志不挡正事 */ }
         return '糊弄图还没存上，嘴硬混过去吧';
       }
-      const pick = pool[Math.floor(Math.random() * pool.length)]; // 随机抽，她挑的算
+      const pick = pickSelfie(pool); // 洗牌袋：一轮内每张各出一次，不扎堆（纯独立随机会「老是这张」）
       if (a.target) {
         const r = await queueMedia('selfie', a.target, { stickerName: pick }, out);
         if (r !== null) return r; // 号主跨会话：已建任务；null=群友要自拍，落回就地糊弄

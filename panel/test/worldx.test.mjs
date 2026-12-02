@@ -225,6 +225,8 @@ test('worldDecide：提示词带 physical 域隔离三要素，感知用 fence �
     const sys = calls[0].messages.find((m) => m.role === 'system').content;
     assert.match(sys, /⟦1\. \[move_to\] 河堤\(main_area\)/, '动作菜单进了提示词且被 fence 框成素材');
     assert.match(sys, /别每轮都原地发呆/, '有菜单时引导她别一直 wait');
+    assert.match(sys, /照抄上面对应那一行括号里的英文 id/, '强制照抄菜单 id，不许编');
+    assert.match(sys, /菜单里没有的目标一律不能用/, '编造目标被明确禁止');
     assert.match(sys, /当前域：physical/, '固定注入当前域');
     assert.match(sys, /心智不互通/, '线上的人与小镇的人隔离');
     assert.match(sys, /不许把 QQ 记忆里的事当成这里发生过的/, '防串设定');
@@ -233,4 +235,131 @@ test('worldDecide：提示词带 physical 域隔离三要素，感知用 fence �
     assert.match(calls[0].messages[0].content, /⟦ ⟧ 里面/, 'UNTRUSTED 注入约束在位');
     assert.match(calls[0].messages.at(-1).content.replace(/⟦[^⟧]*⟧/g, ''), /只输出那一个 JSON/, '要求纯 JSON 输出');
   } finally { server.close(); }
+});
+
+test('bogusTarget：菜单里没有的目标算编造，拦下来不记决策流', async () => {
+  const menu = '1. [talk_to] 陈伯(摊主, chenbo) — 空闲\n2. [move_to] 主区域(main_area)\n3. [interact_object] 沙滩机位(beach_camera) → "拍照"(take_photo)';
+  assert.equal(worldx.bogusTarget({ action: 'move', target: 'camera_spot' }, menu), true, '编造的地点被拦');
+  assert.equal(worldx.bogusTarget({ action: 'speak', target: 'chenbo' }, menu), false, '英文 id 放行');
+  assert.equal(worldx.bogusTarget({ action: 'take', target: '沙滩机位' }, menu), false, '菜单里的中文名放行');
+  assert.equal(worldx.bogusTarget({ action: 'move', target: 'main_area' }, menu), false, '英文地点 id 放行');
+  assert.equal(worldx.bogusTarget({ action: 'wait', target: 'anything' }, menu), false, 'wait 不拦');
+  assert.equal(worldx.bogusTarget({ action: 'move', target: 'camera_spot' }, ''), false, '没菜单时不拦（dialogue/旧测试）');
+
+  // 集成：模型编了 camera_spot → 返回 wait，decisions 里不留假动作
+  store.writeConfig({ worldx: { enableWorldXSession: true, role: 'feiyu', callbackTimeoutMs: 1000 } });
+  store.writeState({ ...store.readState(), worldx: { ...DEFAULT_WORLDX_STATE, status: 'active', decisions: [] } });
+  const r = await worldx.handleCallback({
+    role: 'feiyu', simTime: '2026-12-02T06:44:00Z',
+    perception: { location: 'main_area', nearby: [], context: { actionMenu: menu }, events: [] },
+  }, { brainApi: async () => ({ action: 'move', content: '', target: 'camera_spot' }), now: 70000 });
+  assert.equal(r.action, 'wait', '编造目标作废成 wait');
+  assert.equal(store.readState().worldx.decisions.length, 0, '假动作不进决策流');
+});
+
+test('批次③.5：world intent / her 封装走对 method、路径与载荷', async () => {
+  store.writeConfig({ worldx: { enableWorldXSession: false, baseUrl: 'http://wx-test:3100', role: 'feiyu' } });
+  const calls = [];
+  const fetchFn = async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body });
+    return { ok: true, json: async () => ({ auto: false, tickIntervalMs: 4000, updatedAt: 1 }) };
+  };
+  await worldx.worldStatus({ fetchFn });
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(calls[0].body, undefined, 'GET 不带请求体');
+  assert.ok(calls[0].url.endsWith('/role/auto-intent'));
+  await worldx.worldRun({ fetchFn });
+  assert.deepEqual(JSON.parse(calls[1].body), { auto: true });
+  await worldx.worldPause({ fetchFn });
+  assert.deepEqual(JSON.parse(calls[2].body), { auto: false });
+  await worldx.worldSetInterval({ ms: 4000.7 }, { fetchFn });
+  assert.deepEqual(JSON.parse(calls[3].body), { tickIntervalMs: 4001 }, '毫秒取整后下发');
+  await worldx.herStatus({ fetchFn });
+  assert.ok(calls.some((c) => c.url.endsWith('/api/characters/feiyu')), '她在干什么走 WorldX 原生接口代理');
+  await worldx.herEvents({ fetchFn });
+  assert.ok(calls.some((c) => c.url.includes('/api/events?actorId=feiyu')), '事件流按角色过滤、封顶 10 条');
+  assert.ok(calls.every((c) => c.url.startsWith('http://wx-test:3100')), '全部走配置的 baseUrl');
+});
+
+test('批次③.6：名字表缓存 + 感知记忆翻成中文人话（对话「」、她自己=我）', async () => {
+  store.writeConfig({ worldx: { enableWorldXSession: false, baseUrl: 'http://wx-test:3100', role: 'feiyu' } });
+  const fetchFn = async (url) => ({
+    ok: true,
+    json: async () => (String(url).includes('/api/world/locations')
+      ? [{ id: 'market', name: '海边集市' }, { id: 'pier', name: '旧码头' }]
+      : [{ id: 'chenbo', name: '陈伯' }, { id: 'feiyu', name: '肥鱼' }]),
+  });
+  const map = await worldx.worldMap({ fetchFn });
+  assert.equal(map.locations.market, '海边集市', '地点 id 翻出中文名');
+  assert.equal(map.actors.chenbo, '陈伯', '角色 id 翻出名字');
+  const out = worldx.perceptionToMemory({
+    location: 'market',
+    events: [
+      { type: 'dialogue', actor: 'chenbo', content: '今天的鱼很新鲜' },
+      { type: 'action', actor: 'chenbo', content: '陈伯在补渔网' },
+      { type: 'observe', content: '起雾了' },
+    ],
+  }, { maps: map, role: 'feiyu', seen: new Map() });
+  assert.equal(out.length, 3);
+  assert.match(out[0].text, /在海边集市，陈伯说：「今天的鱼很新鲜」/, '对话翻人名 + 「」引台词');
+  assert.equal(out[1].text, '小世界·在海边集市，陈伯在补渔网', '正文自带人名就不重复前缀');
+  assert.equal(out[2].text, '小世界·在海边集市，起雾了', '没人名的观察也带标点，不挤成一坨');
+  const own = worldx.perceptionToMemory({
+    location: 'market',
+    events: [{ type: 'dialogue', actor: 'feiyu', content: '陈伯早' }],
+  }, { maps: map, role: 'feiyu', seen: new Map() });
+  assert.equal(own.length, 0, '她自己的动作回显不再进记忆——由面板决策记录负责，引擎回显残缺还会重复');
+});
+
+test('批次③.7：噪音过滤——动作状态/生命周期事件不进记忆，复读去重', () => {
+  const seen = new Map();
+  const maps = { locations: { pier: '旧码头' }, actors: { chenbo: '陈伯' } };
+  const noise = [
+    { type: 'action', actor: 'shenpo', content: 'action_start' },                 // 生命周期回执
+    { type: 'dialogue', actor: 'shenpo', content: '正在look_up_at_the_galaxy' },  // 动作进度被当台词（本次实锤的 bug）
+    { type: 'action', actor: 'chenbo', content: 'post_dialogue' },                // 裸 snake_case 动作 id
+    { type: 'dialogue', actor: 'chenbo', content: '今天的鱼很新鲜' },             // 真对话，该留
+  ];
+  const first = worldx.perceptionToMemory({ location: 'pier', events: noise }, { maps, role: 'feiyu', seen });
+  assert.equal(first.length, 1, '只剩真对话');
+  assert.match(first[0].text, /陈伯说：「今天的鱼很新鲜」/);
+  const again = worldx.perceptionToMemory({ location: 'pier', events: noise }, { maps, role: 'feiyu', seen });
+  assert.equal(again.length, 0, '同一个 tick 重发的相同内容 15 分钟内不再复读');
+});
+
+test('批次③.6：记忆流拆分——worldx 条目单走 world 路，不混进日子', () => {
+  const wx = memory.add({ kind: 'watch', imp: 2, text: '小世界·拆分测试', domain: 'physical', source: 'worldx', keys: [] });
+  const real = memory.add({ kind: 'watch', imp: 2, text: '看了拆分测试用的视频' });
+  const v = memory.memoryView(50);
+  assert.ok(v.world.some((x) => x.id === wx.id), 'worldx 条目进了 world 路');
+  assert.ok(!v.days.some((x) => x.id === wx.id), 'worldx 条目不再进日子');
+  assert.ok(v.days.some((x) => x.id === real.id), '普通经历仍在日子');
+});
+
+test('批次③.7：她的决策落记忆（只记 speak 原话）+ 决策流进 state（页面显示她说的话）', async () => {
+  store.writeConfig({ worldx: { enableWorldXSession: true, role: 'feiyu', callbackTimeoutMs: 1000 } });
+  store.writeState({ ...store.readState(), worldx: { ...DEFAULT_WORLDX_STATE, status: 'active', decisions: [] } });
+  const brain = async () => ({ action: 'speak', content: '陈伯早啊，今天鱼多吗', target: 'chenbo' });
+  const r = await worldx.handleCallback({
+    role: 'feiyu', simTime: '2026-12-01T15:40:00Z',
+    perception: { location: 'pier', nearby: [], context: {}, events: [{ type: 'dialogue', actor: 'chenbo', content: '来啦？' }] },
+  }, { brainApi: brain, now: 50000 });
+  assert.equal(r.action, 'speak');
+  const wx = store.readState().worldx;
+  assert.equal(wx.decisions?.[0]?.act, 'speak', '决策流记录了这次说话');
+  assert.equal(wx.decisions?.[0]?.said, '陈伯早啊，今天鱼多吗', '原话单独存，页面引用块直接用');
+  const mine = memory.allEntries().filter((e) => e.source === 'worldx' && e.text.includes('陈伯早啊'));
+  assert.equal(mine.length, 1, '她的原话落成一条记忆');
+  assert.match(mine[0].text, /小世界·我在.*对陈伯说：「陈伯早啊，今天鱼多吗」/, '第一人称 + 对象 + 「」引原话');
+  // 再来一轮 move：决策流更新，但不写记忆（走路不值得记）
+  const r2 = await worldx.handleCallback({
+    role: 'feiyu', simTime: '2026-12-01T15:41:00Z',
+    perception: { location: 'pier', nearby: [], context: {}, events: [] },
+  }, { brainApi: async () => ({ action: 'move', content: '', target: 'market' }), now: 60000 });
+  assert.equal(r2.action, 'move');
+  const wx2 = store.readState().worldx;
+  assert.equal(wx2.decisions[0].act, 'move', '决策流追加');
+  assert.match(wx2.decisions[0].text, /走去/);
+  assert.equal(memory.allEntries().filter((e) => e.source === 'worldx' && /走去/.test(e.text)).length, 0, 'move 不进记忆');
+  assert.equal(wx2.decisions[0].at, '2026-12-01T15:41:00Z', '时间戳用 simTime');
 });
