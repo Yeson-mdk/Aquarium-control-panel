@@ -282,8 +282,39 @@ audience: 'owner', // 'owner' = 只跟号主聊；'public' = 好友私聊都聊 
     quietEnd: 8,
     kinds: { diary: true, comment: true, reply: true },
   },
+  // WorldX 线下小镇（阶段2 适配层）。总开关默认关：批次①落地后现网行为逐字不变，
+  // 只有打开 enableWorldXSession 且 plan 排出 worldx_session 格（批次②）才会真接。
+  // token 不写 config（配置会整份回传页面）：走 secrets.worldxToken，config 里只留非敏感项。
+  worldx: {
+    baseUrl: '',                  // 如 http://worldx-sim:3001；空 = 没配
+    role: 'feiyu',                // 她在小镇里的角色 id
+    enableWorldXSession: false,   // 总开关：关掉时所有回调回 wait、全部回退 rest
+    idleMode: 'digesting',        // 挂起后世界模式：digesting（每天摘要一次）| frozen（冻结）
+    digestIntervalHours: 24,      // 离屏摘要间隔（frozen 不用）
+    maxDailySessions: 1,          // 每天最多几格 worldx_session
+    maxSessionMinutes: 40,        // 单格时长上限
+    tokenBudgetPerSession: 8000,  // 单会话 token 预算，触顶自动挂起
+    callbackTimeoutMs: 8000,      // /worldx/agent-decide 独立超时
+  },
   // 碰到风控码后歇多久（分钟）
   cooldownMin: 120,
+};
+
+/** state.worldx 的初始样子（idle → active → suspended/error 的状态机，见对接方案 §6） */
+export const DEFAULT_WORLDX_STATE = {
+  status: 'idle', // idle | active | suspended | error
+  worldMode: null, // null | frozen | digesting
+  sessionId: null,
+  startedAt: null,
+  sessionEnd: null, // 本格时辰结束时间（ms）：tick 到点挂起用
+  tokenBaseline: 0, // 开会话时 worldx tag 的累计 token：预算触顶挂起用
+  intent: null,
+  suspendedAt: null,
+  suspendReason: null,
+  lastDigestAt: null,
+  fallbackAt: null,
+  fails: 0, // 连续回调失败次数，到 3 次切原生 Simulation
+  lastCallbackAt: null,
 };
 
 function deepMerge(base, over) {
@@ -316,7 +347,9 @@ export function writeSecrets(patch) {
 
 // ─── 运行状态（今日计划、冷却、已看过的视频）──────────────
 export function readState() {
-  return readJson(FILES.state, { plans: {}, cooldownUntil: null, seen: {}, lastRun: null });
+  const s = readJson(FILES.state, { plans: {}, cooldownUntil: null, seen: {}, lastRun: null });
+  // worldx 字段老状态文件里没有：补默认但不落盘（真要写由 worldx.mjs 自己 writeState）
+  return { ...s, worldx: { ...DEFAULT_WORLDX_STATE, ...(s.worldx || {}) } };
 }
 export function writeState(s) { writeJson(FILES.state, s); }
 

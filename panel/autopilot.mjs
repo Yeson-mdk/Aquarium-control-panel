@@ -22,6 +22,7 @@ import * as mind from './mind.mjs';
 import * as memory from './memory.mjs';
 import * as social from './social.mjs';
 import * as lingo from './lingo.mjs';
+import * as worldx from './worldx.mjs';
 import { alert } from './alert.mjs';
 import {
   ROOT, SHICHEN, localDate, logAction, todayCounts, addTask, addReview as addReviewRaw, readReview, updateReview,
@@ -111,6 +112,38 @@ export function isReplanBotTask(t) {
   return !REPLAN_JOB_TYPES.has(t?.type) && t?.executor === 'bot' && t?.status === 'pending';
 }
 
+// ─── 线下小镇：会话挂起判定（纯函数，便于测试）──────────────────
+const PREEMPT_WINDOW_MS = 15 * 60_000; // 约定还有 15 分钟到点就开始给小镇收手，别到时候抢不走
+
+/** 有没有 3.5 的到期约定要赶（只看 bot Executable 的 pending job/appointment，到点时间在窗口内） */
+export function dueTaskSoon(tasks, now = Date.now(), windowMs = PREEMPT_WINDOW_MS) {
+  return tasks.some((t) => {
+    if (t?.executor !== 'bot' || t?.status !== 'pending') return false;
+    if (!REPLAN_JOB_TYPES.has(t.type)) return false; // 只看 appointment/job 这类定时约定，普通派活不抢
+    const at = Number(t.at || t.dueAt) || 0;
+    return at >= now - 60_000 && at <= now + windowMs; // 刚过点的也算（让它先赴约再回来）
+  });
+}
+
+/**
+ * 会话该不该挂起、什么原因。纯函数，tick 和测试共用。
+ * 优先级：号主叫停 > 3.5 约定抢占 > 时辰到点 > token 预算触顶 > 单会话时长上限。
+ * 返回 null 表示继续跑。
+ */
+export function worldxSuspendReason(wx, now = Date.now(), cfg = readConfig(), { due = false, wxTokens = 0, paused = false } = {}) {
+  if (wx?.status !== 'active') return null;
+  if (paused) return 'owner_pause';
+  if (due) return 'due_task_preempt';
+  const wcfg = cfg.worldx || {};
+  if (wcfg.enableWorldXSession !== true) return 'config_off';
+  if (wx.sessionEnd && now >= Number(wx.sessionEnd)) return 'timeslot_end';
+  const budget = Number(wcfg.tokenBudgetPerSession) || 0;
+  if (budget > 0 && wxTokens - (Number(wx.tokenBaseline) || 0) >= budget) return 'token_budget';
+  const maxMin = Number(wcfg.maxSessionMinutes) || 0;
+  if (maxMin > 0 && wx.startedAt && now - Date.parse(wx.startedAt) >= maxMin * 60_000) return 'session_timeout';
+  return null;
+}
+
 export function liveStatus() {
   return { ...live, video: live.video ? { ...live.video } : null };
 }
@@ -155,6 +188,27 @@ export async function executeSlot(slot) {
     // B1/B2 内部行为：不刷B站不对外，产一条 kind:self 记忆即止（mind 里落计数 logAction，planTypeBlocked 查）
     else if (slot.type === 'reflect_self') r = await mind.reflectSelf(slot, Date.now());
     else if (slot.type === 'idle_wander') r = await mind.idleWander(slot, Date.now());
+    // 线下小镇：开会话（或从上次的挂起恢复），会话在 WorldX 侧按 tick 跑，tick 负责到点挂起
+    else if (slot.type === 'worldx_session') {
+      if (readConfig().worldx?.enableWorldXSession !== true) {
+        // L5 软回滚：总开关关着，这一格按歇着算，不接世界、不烧 token
+        logAction({ kind: 'plan', source: SRC, detail: `${slot.label}排了线下小镇，但小镇总开关关着，按歇着算` });
+        r = { ok: true, summary: '小镇总开关关着，按歇着算' };
+      } else {
+        const st = readState();
+        const res = st.worldx?.status === 'suspended'
+          ? await worldx.resume({ intent: slot.goal })  // 恢复：吃缺席摘要 / 事件回放
+          : await worldx.startSession({ slot, intent: slot.goal, now: Date.now() });
+        r = { ok: res.ok !== false, summary: res.summary || '' };
+        if (r.ok) {
+          // 计今天的成功次数：planTypeBlocked 靠这条挡「每天最多 1 格」
+          logAction({ kind: 'worldx_session', source: 'worldx', detail: `${slot.label}去小镇走走${slot.goal ? `：${slot.goal}` : ''}` });
+          // token 基线：从这一刻起算本次会话预算，触顶由 tick 挂起
+          const st2 = readState();
+          writeState({ ...st2, worldx: { ...st2.worldx, tokenBaseline: llm.usageView()?.byTag?.worldx?.tokens || 0 } });
+        }
+      }
+    }
     // browse 不带 directive：走 mind.planSession，她自己想看什么看什么
     else r = await runSession({ reason: `${slot.label} 定时`, slotKey: slot.key, directive: PRESETS[slot.type]?.() || null });
   } catch (e) {
@@ -227,6 +281,19 @@ async function tick() {
   const pause = readPause(now);
   const resumed = wasPaused && !pause; // 3.2 重排时机一：叫停解除了，剩下的时辰重新排
   wasPaused = !!pause;
+  // 线下小镇会话挂起（四种原因：叫停 / 3.5 约定抢占 / 时辰到点 / 预算触顶）。
+  // 放在 B站 的早退闸之前：小镇是独立会话，B站 没在跑 / 社交在忙也照挂，不能拖到会话跑飞。
+  try {
+    const wxSt = readState().worldx;
+    if (wxSt?.status === 'active') {
+      const reason = worldxSuspendReason(wxSt, now, cfg, {
+        paused: !!pause,
+        due: dueTaskSoon(readTasks(), now),
+        wxTokens: llm.usageView()?.byTag?.worldx?.tokens || 0,
+      });
+      if (reason) await worldx.suspend({ reason, now });
+    }
+  } catch (e) { console.error('[autopilot] 小镇挂起没跑成', e.message); }
   if (pause) {
     if (live.running && Date.parse(live.startedAt) < Date.parse(pause.at) && !abortCtl?.signal.aborted) {
       stopSession();

@@ -86,6 +86,7 @@ async function busy(btn, fn) {
 // ─── 图标 ──────────────────────────────────────────────────
 const I = {
   home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  town: '<path d="M3 21h18M5 21V9l4-3v15M13 21V5l6 3v13M8 12h.01M8 16h.01M16 12h.01M16 16h.01"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9l5 3-5 3z"/>',
@@ -104,6 +105,7 @@ const PAGES = [
   { id: 'overview', name: '总览', icon: 'home' },
   { id: 'activity', name: '活动记录', icon: 'list' },
   { id: 'autopilot', name: '自动养号', icon: 'bolt' },
+  { id: 'worldx', name: '小镇', icon: 'town' },
   { id: 'explore', name: '刷视频', icon: 'play' },
   { id: 'inbox', name: '消息', icon: 'chat', badge: 'inbox' },
   { id: 'review', name: '待审 · 派活', icon: 'check', badge: 'review' },
@@ -123,11 +125,13 @@ const KIND = {
   cooldown: ['🧊', '风控冷却'], pause: ['⏸', '号主叫停'], health: ['🩺', 'QQ 接入'], qq: ['💬', 'QQ 小号'], error: ['⚠️', '出错'], wake: ['☀️', '醒来'], autopilot: ['⚙️', '设置'],
   login: ['🔑', '登录'], notify: ['📮', 'QQ 提醒'], favorite: ['⭐', '收藏'], vip_new: ['🌟', '特别关注更新'], dyn_like: ['👍', '动态点赞'], vip: ['🌟', '特别关注'], follow: ['➕', '关注'],
   mind: ['💭', '心里想'], dig: ['🕳️', '顺藤摸瓜'], gate: ['🎯', '插嘴裁决'],
+  plan: ['🗓️', '计划'],
   perceive: ['👂', '群背景'], big_event: ['⚡', '大事件'], reflect_event: ['⚡', '大事件轻反思'],
+  worldx: ['🏘️', '线下小镇'], worldx_session: ['🏘️', '线下小镇'],
   join: ['🗨️', '评论区搭话'], social: ['📬', '看回复'], reply_like: ['👍', '评论点赞'],
   appointment: ['📅', '约定'], appointment_set: ['⏰', '约定'],
 };
-const SOURCE = { auto: ['自动', 'blue'], panel: ['面板', 'violet'], bot: ['QQ里的她', 'pink'] };
+const SOURCE = { auto: ['自动', 'blue'], panel: ['面板', 'violet'], bot: ['QQ里的她', 'pink'], worldx: ['小镇', 'violet'] };
 
 // ─── 全局状态 ──────────────────────────────────────────────
 const S = { page: 'overview', ov: null, badges: { inbox: 0, review: 0 } };
@@ -160,7 +164,7 @@ function route() {
   main.classList.add('page-in');
   main.scrollTop = 0;
   window.scrollTo(0, 0);
-  ({ overview: pageOverview, activity: pageActivity, autopilot: pageAutopilot, explore: pageExplore, inbox: pageInbox, review: pageReview, memory: pageMemory, stickers: pageStickers, tuning: pageTuning, gate: pageGate, botscore: pageBotscore, diary: pageDiary })[S.page](main);
+  ({ overview: pageOverview, activity: pageActivity, autopilot: pageAutopilot, worldx: pageWorldX, explore: pageExplore, inbox: pageInbox, review: pageReview, memory: pageMemory, stickers: pageStickers, tuning: pageTuning, gate: pageGate, botscore: pageBotscore, diary: pageDiary })[S.page](main);
 }
 
 function head(title, desc, right = '') {
@@ -314,7 +318,8 @@ async function renderDay(el) {
 // 记忆分三层展示：印象（她概括的）/ 在记（还记得的零碎）/ 淡忘档案（忘了但搜得回来）
 const MEM_KIND = { watch: '📺', session: '🐟', social: '💬', self: '🌙', gist: '🧩', chat: '🗨️', fact: '👤', background: '👂', big_event: '⚡' };
 // 计划反馈（阶段三）现在靠开头认；B段会给新记忆加 tag 字段，两条路都认
-const memIcon = (e) => (e.tag === 'plan' || /^今天的计划里/.test(e.text || '') ? '📋' : MEM_KIND[e.kind] || '•');
+// 小世界记忆（domain:physical）换成 🏘️，让虚构经历在「日子」里一眼跟现实 B站 经历分开
+const memIcon = (e) => (e.tag === 'plan' || /^今天的计划里/.test(e.text || '') ? '📋' : e.domain === 'physical' ? '🏘️' : MEM_KIND[e.kind] || '•');
 const memRow = (e) => `<li class="mem-entry">
     <span class="mem-entry-ico">${memIcon(e)}</span>
     <div class="mem-entry-body">
@@ -330,7 +335,7 @@ const memGroupHead = (title, count, note = '') => `<span class="mem-group-h"><sp
 const memList = (rows, rowFn = memRow) => `<ul class="mem-list">${rows.map(rowFn).join('')}</ul>`;
 // 日期键：本地时区的 YYYY-MM-DD，跟 <input type="date"> 的 value 对齐（getMonth 是 0-based，别忘 +1）
 const memDayKey = (ts) => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-// 「她自己的」分四个子标签：日子（经历，按天分组）/ 想法（洞察与内心）/ 印象·日结（压缩层）/ 档案（淡忘原文搜索）
+// 「她自己的」分五个子标签：日子（经历，按天分组）/ 小世界（WorldX 小镇，单独看）/ 想法（洞察与内心）/ 印象·日结（压缩层）/ 档案（淡忘原文搜索）
 function renderMemories(box, mem) {
   if (!box) return;
   const gists = mem?.gistsAll || mem?.gists || []; // 优先后端全量；老面板没 gistsAll 时退回 50 条窗口
@@ -338,10 +343,13 @@ function renderMemories(box, mem) {
   const chats = gists.filter((e) => e.kind === 'chat');  // 每晚的对话日结（号主/群/好友）
   const keep = (mem?.recent || []).filter((e) => e.kind !== 'gist' && e.kind !== 'chat');
   const ideas = mem?.insights || keep.filter((e) => e.kind === 'self'); // 洞察 + 反思结论（活着的；B段起日间复盘/发呆也进这）
+  // 小世界（WorldX）的经历单拎一个子标签，不混进日子——小镇一天几十 tick、现实日子一天几件事，
+  // 混在一起两边互相淹没。老面板没 world 字段时从 days/recent 里按 source 筛回来兜底
+  const worldAll = mem?.world || [...(mem?.days || []), ...keep].filter((e) => e.source === 'worldx');
   // 日子读后端给的全量经历（mem.days），不从 recent 里筛——群背景/日结高频时会把
   // 最近 50 条占满，把刷视频经历挤出可视范围（2026-11-25 修）。老面板没 days 字段时退回 recent 筛法
-  const days = mem?.days || keep.filter((e) => e.kind !== 'self');    // 日子：发生过的经历（B站、计划执行、别的零碎）
-  const list = [...gists, ...keep, ...days]; // 改 / 删按钮按 id 找条目用（days 全量经历也要能改删）
+  const days = (mem?.days || keep.filter((e) => e.kind !== 'self')).filter((e) => e.source !== 'worldx'); // 日子：现实经历（B站、计划执行），小世界的已单拎
+  const list = [...gists, ...keep, ...days, ...worldAll]; // 改 / 删按钮按 id 找条目用（days/world 全量也要能改删）
   const pend = mem?.insightPending || []; // 审核池（mind.insightReview 开着才有）：放行才进流
   const retired = mem?.retiredInsights || []; // 被推翻的洞察：折叠留着，错了还能翻回来
   S.memSub = S.memSub || 'days';
@@ -369,6 +377,33 @@ function renderMemories(box, mem) {
       ? `<section class="mem-group">${memGroupHead(S.memDay ? `${title} · ${g.k}` : title, g.rows.length)}${rows}</section>`
       : `<details class="mem-fold mem-group"><summary>${memGroupHead(title, g.rows.length)}</summary>${rows}</details>`;
   }).join('') : `<div class="empty">${S.memDay ? `${esc(S.memDay)} 这天没有她的经历，换个日子看看` : '还没有她的经历，等她刷起来、计划跑起来就有了'}</div>`);
+
+  // 小世界子标签：同用按天分组，但条目单独画——剥掉「小世界·」护栏前缀（页面上 🏘️ 已经标识够了），
+  // 元信息带当天时刻（小镇的经历一天几十条，时刻比「3 天前」有用），改/删走同一套 data-memedit/data-memdel
+  const worldRow = (e) => `<li class="mem-entry">
+    <span class="mem-entry-ico">🏘️</span>
+    <div class="mem-entry-body">
+      <div class="mem-entry-text">${esc(String(e.text || '').replace(/^小世界·/, ''))}</div>
+      <div class="mem-meta">${hm(e.ts)}<span class="mem-dot">·</span>重要 ${e.imp}/5${e.n ? `<span class="mem-dot">·</span>想起过 ${e.n} 次` : ''}${e.edited ? '<span class="mem-dot">·</span>你改过' : ''}</div>
+    </div>
+    <span class="mem-entry-act">
+      <button class="btn sm ghost" data-memedit="${esc(e.id)}" title="改这条">✎</button>
+      <button class="btn sm ghost" data-memdel="${esc(e.id)}" title="删掉这条">✕</button>
+    </span></li>`;
+  const wgroups = [];
+  for (const e of worldAll) {
+    const k = memDayKey(e.ts);
+    if (!wgroups.length || wgroups.at(-1).k !== k) wgroups.push({ k, ts: e.ts, rows: [] });
+    wgroups.at(-1).rows.push(e);
+  }
+  const worldHtml = `<div class="mem-hint mem-hint-block" style="margin-bottom:8px">🏘️ 她在 WorldX 小世界里的亲身经历——虚构小镇的人，不是真实朋友。这些记忆带 physical 域标签：能被她想起、写进日记，但不进人设补丁。正文里的「我」是小镇里的她。</div>
+    ${wgroups.length ? wgroups.map((g) => {
+      const title = dayTitle(g.ts);
+      const rows = memList(g.rows, worldRow);
+      return title === '今天' || title === '昨天'
+        ? `<section class="mem-group">${memGroupHead(title, g.rows.length)}${rows}</section>`
+        : `<details class="mem-fold mem-group"><summary>${memGroupHead(title, g.rows.length)}</summary>${rows}</details>`;
+    }).join('') : '<div class="empty">还没去过小镇。在「小镇」页开一场会话，她逛过之后这里就有了</div>'}`;
 
   const ideasHtml = `${pend.length ? `<section class="mem-pending">${memGroupHead('💭 待审洞察', null, '审核池开着：你放行才进她的记忆流')}
     ${memList(pend, (p, i) => `<li class="mem-entry">
@@ -402,8 +437,8 @@ function renderMemories(box, mem) {
     <p class="mem-hint mem-hint-block">忘掉的不会自己想起来，但原文一直留在档案里，搜得到。</p>
     <div class="mem-search"><input id="memArchQ" placeholder="翻淡忘档案：忘掉的原文还在，搜得回来"><button class="btn sm" id="memArch">翻一翻</button></div><div id="memArchOut"></div>`;
 
-  box.innerHTML = `<div class="seg mem-subseg" id="memSubSeg"><button data-v="days" class="${S.memSub === 'days' ? 'on' : ''}">日子（${days.length}）</button><button data-v="ideas" class="${S.memSub === 'ideas' ? 'on' : ''}">想法（${ideas.length + retired.length}）</button><button data-v="gist" class="${S.memSub === 'gist' ? 'on' : ''}">印象·日结（${gists.length}）</button><button data-v="arch" class="${S.memSub === 'arch' ? 'on' : ''}">档案（${mem.archive?.rows || 0}）</button></div>
-    <div class="mem-pane">${S.memSub === 'days' ? daysHtml : S.memSub === 'ideas' ? ideasHtml : S.memSub === 'gist' ? gistHtml : archHtml}</div>`;
+  box.innerHTML = `<div class="seg mem-subseg" id="memSubSeg"><button data-v="days" class="${S.memSub === 'days' ? 'on' : ''}">日子（${days.length}）</button><button data-v="world" class="${S.memSub === 'world' ? 'on' : ''}">小世界（${worldAll.length}）</button><button data-v="ideas" class="${S.memSub === 'ideas' ? 'on' : ''}">想法（${ideas.length + retired.length}）</button><button data-v="gist" class="${S.memSub === 'gist' ? 'on' : ''}">印象·日结（${gists.length}）</button><button data-v="arch" class="${S.memSub === 'arch' ? 'on' : ''}">档案（${mem.archive?.rows || 0}）</button></div>
+    <div class="mem-pane">${S.memSub === 'days' ? daysHtml : S.memSub === 'world' ? worldHtml : S.memSub === 'ideas' ? ideasHtml : S.memSub === 'gist' ? gistHtml : archHtml}</div>`;
   $$('#memSubSeg button', box).forEach((b) => (b.onclick = () => { S.memSub = b.dataset.v; renderMemories(box, mem); }));
   const dayPick = $('#memDayPick', box); // 只在「日子」子标签里
   if (dayPick) {
@@ -471,7 +506,7 @@ function renderMemories(box, mem) {
 
 // ─── 记忆页：她自己的（日子/想法/印象/档案四个子标签）+ 关于号主的事 + 朋友们 ──
 async function pageMemory(main) {
-  const intro = '同一条记忆流，按性质分开看。「她自己的」里：日子（她的经历，按天分组）→ 想法（洞察与内心，猜想不是事实）→ 印象·日结（压缩层）→ 档案（忘掉的原文，翻得回来）';
+  const intro = '同一条记忆流，按性质分开看。「她自己的」里：日子（现实经历，按天分组）→ 小世界（WorldX 小镇的经历，单独看）→ 想法（洞察与内心，猜想不是事实）→ 印象·日结（压缩层）→ 档案（忘掉的原文，翻得回来）';
   main.innerHTML = head('记忆', intro) + '<div class="empty">加载中…</div>';
   const [mem, q, fr] = await Promise.all([api('/api/memory'), api('/api/qq').catch(() => ({})), api('/api/friends').catch(() => ({}))]);
   if (S.page !== 'memory') return;
@@ -579,7 +614,7 @@ function usageLine(u) {
   if (!u) return '';
   const k = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   const lim = (used, max) => (max > 0 ? `${k(used)} / ${k(max)}` : `${k(used)}（不限）`);
-  const NAME = { mind: '内心', social: '评论区社交', comment: '评论', memory: '整理记忆', reply: '回复', diary: '日记', task: '派活', test: '测试', reflect_self: '日间复盘', idle_wander: '发呆', meta_review: '计划复盘', appointment: '约定', other: '其他' };
+  const NAME = { mind: '内心', social: '评论区社交', comment: '评论', memory: '整理记忆', reply: '回复', diary: '日记', task: '派活', test: '测试', reflect_self: '日间复盘', idle_wander: '发呆', meta_review: '计划复盘', appointment: '约定', worldx: '小镇决策', worldx_session: '线下小镇', other: '其他' };
   const tags = Object.entries(u.byTag || {}).sort((a, b) => b[1].tokens - a[1].tokens)
     .map(([t, x]) => `${NAME[t] || t} ${x.calls} 次`).join(' · ');
   return `<div class="hint" style="margin-top:8px">今天：后台 ${lim(u.bg.calls, u.limit.calls)} 次、${lim(u.bg.tokens, u.limit.tokens)} tokens；一共 ${u.calls} 次 ${k(u.tokens)} tokens${u.hitAt ? ` · <b>${hm(u.hitAt)} 用完了</b>` : ''}${tags ? `<br>${tags}` : ''}</div>`;
@@ -595,7 +630,8 @@ function renderApCard(el, ap) {
   const dial = ap.shichen.map((sc) => {
     const s = planBy[sc.key];
     const isNow = sc.start === 23 ? curH >= 23 || curH < 1 : curH >= sc.start && curH < sc.end;
-    const title = s ? `${sc.label} · ${s.status === 'pending' ? '计划 ' + hm(s.at) : { done: '已刷完', skipped: '今天随机跳过', missed: '错过了（电脑在睡觉）', running: '正在刷', failed: '中断了' }[s.status] || s.status}` : sc.label;
+    const PLAN_NAME = { browse: '随缘刷', browse_like: '刷+点赞', comment: '刷+评论', diary: '写日记', check: '看消息', rest: '歇着', reflect_self: '想想事', idle_wander: '发呆', worldx_session: '线下小镇' };
+    const title = s ? `${sc.label}${s.type ? ` · ${PLAN_NAME[s.type] || s.type}` : ''} · ${s.status === 'pending' ? '计划 ' + hm(s.at) : { done: '已刷完', skipped: '今天随机跳过', missed: '错过了（电脑在睡觉）', running: '正在跑', failed: '中断了' }[s.status] || s.status}` : sc.label;
     return `<div class="h ${s ? 'sel' : ''} ${slotClass(s)} ${isNow ? 'now' : ''}" title="${esc(title)}">${sc.key}<small>${s && s.status === 'pending' ? hm(s.at) : pad(sc.start)}</small></div>`;
   }).join('');
   const next = (ap.plan || []).filter((s) => s.status === 'pending' && s.at > Date.now()).sort((a, b) => a.at - b.at)[0];
@@ -713,12 +749,12 @@ async function pageActivity(main) {
   main.innerHTML = head('活动记录', '她每一次看、赞、评、发，都记在这里（自动养号 / 面板操作 / QQ 里的她）') +
     `<div class="card">
       <div class="filters">
-        <div class="seg" id="srcSeg">${[['', '全部'], ['auto', '自动'], ['panel', '面板'], ['bot', 'QQ里的她']].map(([k, n]) => `<button data-v="${k}" class="${F.source === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+        <div class="seg" id="srcSeg">${[['', '全部'], ['auto', '自动'], ['panel', '面板'], ['bot', 'QQ里的她'], ['worldx', '小镇']].map(([k, n]) => `<button data-v="${k}" class="${F.source === k ? 'on' : ''}">${n}</button>`).join('')}</div>
         <select id="kindSel" style="width:auto">
           <option value="">所有动作</option>
           <option value="watch">看视频</option><option value="like">点赞</option><option value="comment,reply_comment,join">评论 / 回复</option><option value="social,join,reply_like">评论区社交</option>
           <option value="share,coin">分享 / 投币</option><option value="dm_send">私信</option><option value="session_start,session_end">每一轮</option>
-          <option value="mind,dig">心里想 / 顺藤摸瓜</option><option value="error,cooldown">出错 / 风控</option>
+          <option value="mind,dig">心里想 / 顺藤摸瓜</option><option value="plan">🗓️ 计划排期</option><option value="worldx,worldx_session">🏘️ 线下小镇</option><option value="error,cooldown">出错 / 风控</option>
         </select>
         <input type="date" id="dateIn" value="${esc(F.date)}" style="width:auto">
         <input id="qIn" placeholder="搜标题 / 内容" value="${esc(F.q)}" style="width:200px">
@@ -1335,7 +1371,7 @@ async function pageAutopilot(main) {
      <div>
       <div class="card"><div class="card-h"><h2>今天的计划</h2><button class="btn sm" id="replan" title="重抽还没跑的时辰时间点，并重排它们的类型和意图">重新抽签</button></div>
         ${(ap.plan || []).length ? `<ul class="tl">${ap.plan.map((s) => `<li><div class="time num">${hm(s.at)}</div><div class="ico">${{ done: '✅', skipped: '💤', missed: '🌙', running: '🐟', failed: '⚠️', pending: '⏳' }[s.status] || '•'}</div>
-          <div class="body"><div class="x">${esc(s.label)}</div><div class="m">${{ done: '刷完了', skipped: '随机偷懒', missed: '错过了（电脑睡着）', running: '正在刷', failed: '中断', pending: '等着' }[s.status] || s.status}${s.type ? ' · ' + ({ browse: '随缘刷', browse_like: '刷+点赞', comment: '刷+评论', diary: '写日记', check: '看消息', rest: '歇着', reflect_self: '想想事', idle_wander: '发呆' }[s.type] || s.type) : ''}${s.goal ? `「${esc(s.goal)}」` : ''}${s.replanned ? '（重排过）' : ''}${s.summary ? ' · ' + esc(s.summary) : ''}</div></div></li>`).join('')}</ul>` : '<div class="empty">没有选时辰</div>'}
+          <div class="body"><div class="x">${esc(s.label)}</div><div class="m">${{ done: '刷完了', skipped: '随机偷懒', missed: '错过了（电脑睡着）', running: '正在刷', failed: '中断', pending: '等着' }[s.status] || s.status}${s.type ? ' · ' + ({ browse: '随缘刷', browse_like: '刷+点赞', comment: '刷+评论', diary: '写日记', check: '看消息', rest: '歇着', reflect_self: '想想事', idle_wander: '发呆', worldx_session: '🏘️ 线下小镇' }[s.type] || s.type) : ''}${s.goal ? `「${esc(s.goal)}」` : ''}${s.replanned ? '（重排过）' : ''}${s.summary ? ' · ' + esc(s.summary) : ''}</div></div></li>`).join('')}</ul>` : '<div class="empty">没有选时辰</div>'}
         <div class="hint">${c.enabled ? '' : '⚠️ 总开关还没开，计划不会执行。'}</div>
       </div>
       <div style="height:16px"></div>
@@ -1394,7 +1430,7 @@ async function pageAutopilot(main) {
     const k = $('#llmKey').value.trim();
     if (k) body.llmApiKey = k;
     body.qqModelApiKey = $('#qqModelKey')?.value.trim() || '';
-    for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey']) {
+    for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey', 'worldxToken']) {
       const v = $('#' + id)?.value.trim();
       if (v) body[id] = v;
     }
@@ -1678,6 +1714,235 @@ function renderSocialCard(el, s) {
     ${s.people.length ? `<ul class="vip-list">${s.people.map((p) => `<li><a href="https://space.bilibili.com/${esc(p.uid)}" target="_blank" rel="noopener">${esc(p.name)}</a><span class="small muted">聊过 ${p.n} 次 · ${when(p.last)}</span></li>`).join('')}</ul>` : '<div class="empty">还没跟谁聊过</div>'}`;
   const btn = $('#socialCheck', el);
   if (btn) btn.onclick = (e) => busy(e.target, async () => { const r = await api('/api/social/check', {}); toast(r.note); renderSocialCard(el, r.social); });
+}
+
+// 🏘️ 会话控制卡（小镇页右栏）：状态徽标 + 两列元信息 + 主操作强调。
+async function renderWorldxCard(el) {
+  if (!el) return;
+  let r;
+  try { r = await api('/api/worldx'); } catch (e) { el.innerHTML = `<div class="card-h"><h2>🏘️ 会话控制</h2></div><div class="err">${esc(e.message)}</div>`; return; }
+  if (!el.isConnected) return;
+  const ST = { idle: ['没在小镇', ''], active: ['在场 · 回调中', 'green'], suspended: ['挂起 · 世界离屏', 'amber'], error: ['降级 · 原生仿真', 'red'] };
+  const [label, color] = ST[r.status] || [r.status, ''];
+  const cfg = r.config || {};
+  const on = cfg.enableWorldXSession === true;
+  const when = (t) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }).slice(5, -3) : '—');
+  const kv = (k, v) => `<div><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`;
+  el.innerHTML = `<div class="card-h"><h2>🏘️ 会话控制</h2><span class="chip ${color}">${esc(label)}</span></div>
+    ${!on ? '<div class="wx-strip" style="background:var(--card2);color:var(--text2)">总开关关着（下方「连接设置」里开）。开着时晨间计划最多排一格小镇，也能在这里手动开一场。</div>' : ''}
+    <div class="wx-kv">
+      ${kv('这次意向', r.intent || '—')}
+      ${kv('开始 → 结束', `${when(r.startedAt)} → ${when(r.sessionEnd)}`)}
+      ${kv('上次回调', when(r.lastCallbackAt))}
+      ${kv('连续回调失败', `${r.fails || 0} / 3${r.status === 'error' ? '（已切原生）' : ''}`)}
+      ${r.suspendReason ? kv('挂起原因', r.suspendReason) : ''}
+    </div>
+    <div class="row wrap">
+      <button class="btn sm primary" data-wx="start" ${!on || r.status === 'active' ? 'disabled' : ''}>▶ 手动开一场</button>
+      <button class="btn sm" data-wx="suspend" ${r.status !== 'active' ? 'disabled' : ''}>⏸ 挂起</button>
+      <button class="btn sm" data-wx="resume" ${!on || r.status !== 'suspended' ? 'disabled' : ''}>↩ 回到小镇</button>
+    </div>
+    <div class="hint" style="margin-top:8px">开一场 → 世界自动开始播放；挂起 / 触顶 / 到点 → 自动暂停。3200 页开着世界才会走。</div>`;
+  $$('[data-wx]', el).forEach((b) => (b.onclick = () => busy(b, async () => {
+    const act = b.dataset.wx;
+    const reason = act === 'suspend' ? '号主手动叫停' : '';
+    await api(`/api/worldx/${act}`, act === 'suspend' ? { reason } : {});
+    toast(act === 'start' ? '小镇会话开了' : act === 'suspend' ? '挂起了' : '回到小镇了');
+    renderWorldxCard(el);
+  })));
+}
+
+// 🏘️ 小镇专属页（批次③.5）：小镇的一切开关和控制只此一份。
+// 原自动养号页的会话卡、设置页的小镇配置段都已迁入本页。
+async function pageWorldX(main) {
+  const H = head('小镇', '她在 WorldX 小世界里的分身：她在干什么、世界推进、会话、连接，全在这页。3200 浏览器页不开世界不走——这是省 token 的刻意设计。');
+  main.innerHTML = H + '<div class="empty">加载中…</div>';
+  let cfgAp = null;
+  try { cfgAp = await api('/api/autopilot'); } catch { /* 设置卡单独兜错 */ }
+  if (S.page !== 'worldx') return;
+  const c = structuredClone(cfgAp?.config || {});
+  const w = c.worldx || {};
+
+  main.innerHTML = H + `<div class="wx-grid">
+    <div class="card wx-main" id="herCard"><div class="card-h"><h2>🐟 她在干什么</h2></div><div class="empty">加载中…</div></div>
+    <div class="wx-side">
+      <div class="card" id="worldCard"><div class="card-h"><h2>🌍 世界运行</h2></div><div class="empty">加载中…</div></div>
+      <div class="card" id="wxCard"><div class="card-h"><h2>🏘️ 会话控制</h2></div><div class="empty">加载中…</div></div>
+      <div class="card" id="wxPlanCard"><div class="card-h"><h2>📅 今天的排期</h2></div><div class="empty">加载中…</div></div>
+    </div>
+  </div>
+  <div class="card wx-setup" id="wxSetupCard"><div class="card-h"><h2>🔌 连接设置</h2></div><div class="empty">加载中…</div></div>`;
+
+  renderWorldxCard($('#wxCard'));
+
+  // 今日排期（只读）：排期仍在自动养号里改，这里只看，不混编辑
+  {
+    const el = $('#wxPlanCard');
+    const slots = (cfgAp?.plan || []).filter((s) => s.type === 'worldx_session');
+    const ST = { done: ['完成', 'green'], skipped: ['跳过', ''], missed: ['错过', ''], running: ['进行中', 'green'], failed: ['中断', 'red'], pending: ['等着', 'blue'] };
+    const ICO = { done: '✅', skipped: '💤', missed: '🌙', running: '🐟', failed: '⚠️', pending: '⏳' };
+    el.innerHTML = `<div class="card-h"><h2>📅 今天的排期</h2><span class="small muted">在「自动养号」里改，这里只看</span></div>` +
+      (slots.length ? `<ul class="tl">${slots.map((s) => `<li><div class="time num">${hm(s.at)}</div><div class="ico">${ICO[s.status] || '•'}</div>
+        <div class="body"><div class="x">${esc(s.goal || s.label || '随便逛逛')}</div><div class="m"><span class="chip ${ST[s.status]?.[1] || ''}">${ST[s.status]?.[0] || s.status}</span></div></div></li>`).join('')}</ul>`
+        : '<div class="empty">今天没排小镇。想让她现在去，手动「开一场」就行。</div>');
+  }
+
+  // 连接设置：常用的放外面（开关/地址/角色），节奏预算令牌这类一次性配置折叠进「高级」
+  {
+    const el = $('#wxSetupCard');
+    el.innerHTML = `<div class="card-h"><h2>🔌 连接设置</h2><span class="chip ${w.enableWorldXSession ? 'green' : ''}">${w.enableWorldXSession ? '总开关已开' : '总开关关着'}</span></div>
+      <div class="cfg-grid">
+        <div class="wide"><label class="f">启用线下小镇</label><label class="row"><span class="switch"><input type="checkbox" data-path="worldx.enableWorldXSession" ${w.enableWorldXSession ? 'checked' : ''}><span></span></span><span class="small muted">独立于自动养号总开关：自动养号关着，她也能去小镇</span></label></div>
+        <div class="wide"><label class="f">WorldX 地址</label><input data-path="worldx.baseUrl" value="${esc(w.baseUrl || '')}" placeholder="http://worldx:3100（同网服务名）或 http://192.168.x.x:3100" autocomplete="off"><div class="hint">NAS 内网 3100 后端 API。留空 = 没接</div></div>
+        <div><label class="f">她的角色 ID</label><input data-path="worldx.role" value="${esc(w.role || 'feiyu')}" autocomplete="off"></div>
+      </div>
+      <details class="cfg-fold" style="margin-top:12px">
+        <summary>高级：节奏、预算与令牌</summary>
+        <div class="cfg-grid">
+          <div><label class="f">挂起后的世界模式</label><select data-path="worldx.idleMode">
+            <option value="digesting" ${(w.idleMode || 'digesting') === 'digesting' ? 'selected' : ''}>离屏摘要（推荐）</option>
+            <option value="frozen" ${w.idleMode === 'frozen' ? 'selected' : ''}>整个冻结</option>
+          </select><div class="hint">摘要 = 每天一次模型 call 攒她不在时的事；冻结 = 完全停</div></div>
+          <div><label class="f">每天最多几格小镇</label><input type="number" data-path="worldx.maxDailySessions" value="${w.maxDailySessions ?? 1}" min="0" max="3"><div class="hint">起步 1 格，稳定后再放宽</div></div>
+          <div><label class="f">单格最长在场分钟</label><input type="number" data-path="worldx.maxSessionMinutes" value="${w.maxSessionMinutes ?? 40}" min="5" max="120"></div>
+          <div><label class="f">单场 token 预算</label><input type="number" data-path="worldx.tokenBudgetPerSession" value="${w.tokenBudgetPerSession ?? 0}" max="100000" step="1000"><div class="hint">触顶自动挂起；0 = 不限</div></div>
+          <div><label class="f">回调超时（毫秒）</label><input type="number" data-path="worldx.callbackTimeoutMs" value="${w.callbackTimeoutMs ?? 8000}" min="1000" max="30000" step="1000"><div class="hint">超时原地待机，不阻塞其他 NPC</div></div>
+          <div class="wide"><label class="f">回调令牌</label><input type="password" id="worldxToken" placeholder="留空不改" autocomplete="new-password"><div class="hint">WorldX 容器回调 /worldx/agent-decide 用的 Bearer token，只存本机不回传；要和 worldx-fork.env 里的 PANEL_CALLBACK_TOKEN 一致。没配的话外部回调一律 401。</div></div>
+        </div>
+      </details>
+      <div class="row" style="margin-top:12px"><button class="btn sm primary" id="wxSave">保存设置</button><span class="small muted">存的是整份养号配置，只覆盖这页改过的字段</span></div>`;
+    $('#wxSave', el).onclick = (e) => busy(e.target, async () => {
+      const fresh = structuredClone((await api('/api/autopilot')).config);
+      for (const inp of $$('[data-path]', el)) {
+        const keys = inp.dataset.path.split('.');
+        let o = fresh;
+        for (const k of keys.slice(0, -1)) { o[k] = o[k] || {}; o = o[k]; }
+        const last = keys[keys.length - 1];
+        if (inp.type === 'checkbox') o[last] = inp.checked;
+        else if (inp.type === 'number') o[last] = Number(inp.value);
+        else o[last] = inp.value;
+      }
+      const body = { ...fresh };
+      const tok = $('#worldxToken', el)?.value.trim();
+      if (tok) body.worldxToken = tok;
+      await api('/api/autopilot/config', body);
+      toast('小镇设置已保存');
+      route();
+    });
+  }
+
+  // 世界运行卡：轮询 auto intent（世界钟在不在走、节奏多少）。页面关掉轮询自动停。
+  // 节奏从裸数字输入升级成「档位 seg + 自定义」，成本即时换算成每分钟/每场的决策次数
+  const RHYTHM = [['4000', '4 秒'], ['10000', '10 秒'], ['30000', '30 秒'], ['60000', '60 秒']];
+  const renderWorld = async () => {
+    const el = $('#worldCard');
+    if (!el || !el.isConnected) return false;
+    let r;
+    try { r = await api('/api/worldx/world'); } catch (e) { el.innerHTML = `<div class="card-h"><h2>🌍 世界运行</h2></div><div class="err">${esc(e.message)}</div>`; return true; }
+    if (!el.isConnected) return true;
+    const auto = !!r.auto;
+    const ms = Number(r.tickIntervalMs) || 4000;
+    const onPreset = RHYTHM.some(([v]) => Number(v) === ms);
+    const perMin = Math.max(1, Math.round(60000 / ms));
+    const perSession = Math.round((40 * 60000) / ms);
+    el.innerHTML = `<div class="card-h"><h2>🌍 世界运行 <span class="chip ${auto ? 'green' : ''}">${auto ? '推进中' : '暂停'}</span></h2></div>
+      <div class="small muted" style="margin-bottom:10px">一步 = 游戏内 15 分钟。她的启停跟着会话走：开一场自动播放、挂起自动暂停；浏览器手动切的只在下次面板状态变化前有效。</div>
+      <div class="row wrap">
+        <button class="btn sm primary" data-world="start" ${auto ? 'disabled' : ''}>▶ 启动世界</button>
+        <button class="btn sm" data-world="pause" ${!auto ? 'disabled' : ''}>⏸ 暂停世界</button>
+        <button class="btn sm ghost" data-world="tick" title="手动走一步，调试用">推进一步</button>
+      </div>
+      <div class="wx-rhythm">
+        <span class="small muted">节奏</span>
+        <div class="seg" id="wxRhythmSeg">${RHYTHM.map(([v, n]) => `<button data-ms="${v}" class="${Number(v) === ms ? 'on' : ''}">${n}</button>`).join('')}${onPreset ? '' : `<button class="on" data-ms="${ms}">${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} 秒</button>`}</div>
+        <input type="number" id="wxTickMs" value="${ms}" min="2000" max="300000" step="1000" aria-label="自定义节奏（毫秒）">
+        <button class="btn sm" data-world="interval">自定义</button>
+      </div>
+      <div class="wx-cost">当前节奏 ≈ 每分钟 <b class="num">${perMin}</b> 次决策 · 一场 40 分钟约 <b class="num">${perSession}</b> 次。烧太快就把档位调大。</div>`;
+    $$('[data-world]', el).forEach((b) => (b.onclick = () => busy(b, async () => {
+      const act = b.dataset.world;
+      if (act === 'interval') await api('/api/worldx/world/interval', { ms: Number($('#wxTickMs', el).value) });
+      else await api(`/api/worldx/world/${act}`, {});
+      toast(act === 'start' ? '世界开始推进' : act === 'pause' ? '世界暂停了' : act === 'tick' ? '推了一步' : '节奏改好了');
+      renderWorld();
+    })));
+    $$('#wxRhythmSeg button', el).forEach((b) => (b.onclick = () => busy(b, async () => {
+      await api('/api/worldx/world/interval', { ms: Number(b.dataset.ms) });
+      toast('节奏改好了');
+      renderWorld();
+    })));
+    return true;
+  };
+
+  // 她在干什么（页首实时卡）：4 秒一轮，离开页面自动停轮询。
+  // 名字表每次进页面拉一份：英文 id（viewing_platform、chenbo）→ 世界里的中文显示名，翻不到原样显示
+  S.wxMap = null;
+  try { S.wxMap = await api('/api/worldx/map'); } catch { /* 翻不了就裸显 id，不挡主数据 */ }
+  const renderHer = async () => {
+    const el = $('#herCard');
+    if (!el || !el.isConnected) return false;
+    let h, ev, wx;
+    try {
+      [h, ev, wx] = await Promise.all([api('/api/worldx/her'), api('/api/worldx/her/events'), api('/api/worldx')]);
+    } catch (e) {
+      el.innerHTML = `<div class="card-h"><h2>🐟 她在干什么</h2></div><div class="err">${esc(e.message)}</div>
+        <div class="small muted" style="padding:0 14px 12px">多半是 WorldX 没选世界或容器没开；地址/令牌在下方「连接设置」里改。</div>`;
+      return true;
+    }
+    if (!el.isConnected) return true;
+    const st = h.state || {};
+    const suspended = wx.status === 'suspended';
+    const talking = wx.status === 'active';
+    const map = S.wxMap || {};
+    const wxN = (id) => (id ? map.actors?.[id] || map.locations?.[id] || id : '');
+    const ICO = { dialogue: '💬', action: '🐾', observe: '👀', movement: '👣', speak: '💬', move: '👣', explore: '👀', take: '🖐️' };
+    const ICO_CLS = { dialogue: 'wx-talk', action: 'wx-act', observe: 'wx-see', movement: 'wx-go', speak: 'wx-talk', move: 'wx-go', explore: 'wx-see', take: 'wx-act' };
+    // 决策流的 at 是 simTime=真实 UTC（panel-bridge 用 new Date().toISOString()），直接 slice 会少 8 小时。
+    // 转成浏览器本地时区再取时分；非 ISO 原样返回（引擎事件的时间是游戏时钟，走 timeString）。
+    const hhmm = (t) => { const s = String(t || ''); if (!/^\d{4}-\d{2}-\d{2}T/.test(s)) return s; const d = new Date(s); return Number.isNaN(d.getTime()) ? s.slice(11, 16) : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    // 主流：面板记的她的决策（她说的原话/去的地点）——WorldX 原生事件只有类型名没内容，只配当背景
+    const mine = (ev.mine || []).slice(0, 8).map((d) => `<li><div class="time num">${esc(hhmm(d.at))}</div><div class="ico ${ICO_CLS[d.act] || ''}">${ICO[d.act] || '•'}</div>
+      <div class="body"><div class="x">${esc(String(d.text || '').replace(/^我/, '').trim() || d.text)}</div></div></li>`).join('');
+    const lines = (ev.list || []).slice(0, 6).map((e2) => {
+      const d = e2.data || {};
+      const isTalk = e2.type === 'dialogue';
+      const who = wxN(e2.actorId || d.actor);
+      const tgt = wxN(e2.targetId || d.targetId);
+      const raw = d.content || d.description || d.actionName || e2.innerMonologue || '';
+      if (!raw || /^[a-z]+(_[a-z]+)+$/.test(String(raw).trim()) || /^正在[\w\-\s]{0,40}$/.test(String(raw).trim()) && /[a-z]/i.test(String(raw).trim())) return '';
+      const what = isTalk ? `${who}${tgt && tgt !== who ? ` 对 ${tgt}` : ''}说：「${String(raw).slice(0, 80)}」` : `${who ? `${who} ` : ''}${String(raw).slice(0, 80)}`;
+      return `<li><div class="time num">${esc(e2.timeString || '')}</div><div class="ico ${ICO_CLS[e2.type] || ''}">${ICO[e2.type] || '•'}</div>
+        <div class="body"><div class="x">${esc(what)}</div>${e2.gameDay ? `<div class="m">第 ${e2.gameDay} 天</div>` : ''}</div></li>`;
+    }).filter(Boolean).join('');
+    const lastMine = (ev.mine || []).find((d) => d.act === 'speak' && (d.said || d.text));
+    const lastTalk = (ev.list || []).find((e2) => e2.type === 'dialogue' && (e2.data?.content || e2.data?.description));
+    const quoteText = lastMine?.said || (lastTalk ? String(lastTalk.data?.content || lastTalk.data?.description || '').slice(0, 100) : '');
+    const quote = quoteText ? { text: quoteText } : null;
+    const locName = st.locationName || wxN(st.location) || '—';
+    const actLabel = st.currentActionLabel || '发呆中';
+    el.innerHTML = `<div class="card-h"><h2>🐟 她在干什么</h2><span class="small muted">${esc(h.profile?.name || w.role || '肥鱼')}</span></div>
+      ${suspended ? '<div class="wx-strip">⏸ 她已挂起、世界暂停——下面是最后定格的状态。「回到小镇」会接着走。</div>' : ''}
+      <div class="wx-now ${suspended ? 'paused' : ''}">
+        <div class="cell"><div class="k"><span class="live-dot" ${talking || suspended ? '' : 'style="display:none"'}></span>📍 在哪</div><div class="v" title="${esc(locName)}">${esc(locName)}</div></div>
+        <div class="cell"><div class="k">🐾 在干什么</div><div class="v" title="${esc(actLabel)}">${esc(actLabel)}</div></div>
+        <div class="cell"><div class="k">😊 情绪</div><div class="v">${esc(h.emotionLabel || '—')}</div></div>
+      </div>
+      ${quote ? `<div class="wx-quote">「${esc(quote.text)}」<div class="who">💬 她刚说的</div></div>` : ''}
+      <div class="small muted" style="margin-bottom:6px">她刚做的（面板记录的原话与行动）</div>
+      ${mine ? `<ul class="tl wx-tl">${mine}</ul>` : '<div class="empty small">还没有行动记录。开一场会话她就动起来了。</div>'}
+      ${lines ? `<div class="small muted" style="margin:10px 0 6px">镇上动静（世界时间）</div><ul class="tl wx-tl">${lines}</ul>` : ''}`;
+    return true;
+  };
+
+  renderWorld();
+  renderHer();
+  const pageTimer = setInterval(() => {
+    void (async () => {
+      const a = await renderWorld();
+      const b = await renderHer();
+      if (!a && !b) clearInterval(pageTimer);
+    })();
+  }, 4000);
 }
 
 // 🧠 社交经验库：她攒下的接人待物心得（手动加 / 每晚从评论区来往里悟 / 以后 WorldX 回写）。

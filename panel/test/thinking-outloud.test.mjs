@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './_env.mjs';
-import { isThinkingOutLoud, isMetaSelfTalk, tidyReply, punHint, toolDefs } from '../qq/brain.mjs';
+import { isThinkingOutLoud, isMetaSelfTalk, isInnerAside, tidyReply, punHint, toolDefs } from '../qq/brain.mjs';
 import * as prompts from '../qq/prompts.mjs';
 
 test('思考泄漏 1：线上原句——自述+末尾 SKIP（中文句号）该吞', () => {
@@ -126,6 +126,26 @@ test('数图片次数：线上原句「这嘴张第二回了」当元信息滤�
     '你第二次放我鸽子我可记着呢',
     '这个表情包发过两回我都存了', // 虽然带「发过两回」，但少「第N回」+「发/张/出现」紧邻结构，不误伤
   ]) assert.equal(isMetaSelfTalk(t), false, `正常计数不该吞：${t}`);
+});
+
+test('括号内心旁白：线上原句整段吞掉，正常带括号的话不误伤', () => {
+  const line = '（老大这算闲着还是摸鱼，上班不是该忙着呢）';
+  assert.equal(isInnerAside(line), true);
+  assert.equal(tidyReply(line), '', 'tidyReply 出路口也清掉');
+  for (const t of [
+    '他@了你（真的），你去看看',
+    '你说[笑哭]那个，我笑死了',
+    '（小声）我跟你说个事',
+    '这算不算我赚了？',           // 没被括号整行包住 → 正常聊天
+    '（上面那张图我看了三回）', // 有括号但无自问结构 → 不误伤
+  ]) assert.equal(isInnerAside(t), false, `不该吞：${t}`);
+});
+
+test('<br> 换行残留：还原成真换行后再按行清洗，线上整段不再漏独白', () => {
+  assert.equal(tidyReply('好呀<br>那我等你'), '好呀\n那我等你', '<br> 还原成换行，不黏成一句');
+  const raw = '一早上来就夸我，我这不是好好在这儿待着嘛。\n'
+    + '<br> （老大这算闲着还是摸鱼，上班不是该忙着呢）';
+  assert.equal(tidyReply(raw), '一早上来就夸我，我这不是好好在这儿待着嘛。', '独白行连同 <br> 一起清掉');
 });
 
 test('提示层：三份 HOW 都明确要求别数图片/表情的重复遍数', () => {

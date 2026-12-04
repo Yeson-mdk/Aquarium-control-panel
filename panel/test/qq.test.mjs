@@ -1022,6 +1022,22 @@ test('send_selfie：糊弄池=备注写了 send_selfie 的那几张，代码随�
     for (const f of readdirSync(STICKERS)) if (!before.has(f)) rmSync(join(STICKERS, f));
   }
 });
+test('pickSelfie 洗牌袋：一轮之内每张恰好一次不扎堆；池子变了整袋重洗', async () => {
+  const tools = await import('../qq/tools.mjs');
+  const pool1 = ['bag_甲', 'bag_乙', 'bag_丙'];
+  const counts = {};
+  for (let i = 0; i < 9; i++) {
+    const p = tools.pickSelfie(pool1);
+    assert.ok(pool1.includes(p), '只从池里抽');
+    counts[p] = (counts[p] || 0) + 1;
+  }
+  assert.deepEqual(Object.values(counts).sort(), [3, 3, 3], '9 次=3 个整轮，每张恰好 3 次（独立随机做不到的严格平均）');
+  const pool2 = [...pool1, 'bag_丁'];
+  const picks = new Set();
+  for (let i = 0; i < 8; i++) picks.add(tools.pickSelfie(pool2));
+  assert.ok(picks.has('bag_丁'), '池子加了新图（key 变了）整袋重洗，新图进得来');
+  assert.ok([...picks].every((p) => pool2.includes(p)), '重洗后仍只出池里的');
+});
 test('send_sticker 不许点名糊弄图：备注带 send_selfie 的只能走 send_selfie 随机（提示词说了不算，要有硬闸）', async () => {
   const { readdirSync, rmSync, writeFileSync, readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
@@ -2127,6 +2143,12 @@ test('表情包复读兜底：模型吐裸文件名/历史标记/正文末尾缀
     { name: 'shy_害羞', text: '来就来呗' }, '标记后带句号也认');
   assert.deepEqual(echo('好的\nshy_害羞'),
     { name: 'shy_害羞', text: '好的' }, '标记独占一行也认');
+  // 线上原样：表情名夹在两段正文中间，不是末尾一段——逐行认出来、转图、正文拼回去
+  assert.deepEqual(echo('上班呢，还捧着心过来。\n一早上来就夸我。\nshy_害羞\n明天见。'),
+    { name: 'shy_害羞', text: '上班呢，还捧着心过来。\n一早上来就夸我。\n明天见。' }, '中间行的表情名也转图');
+  assert.deepEqual(echo('第一段\nshy_害羞'),
+    { name: 'shy_害羞', text: '第一段' }, '中间行是最后一段时正常');
+  assert.equal(echo('第一段\n我觉得 shy_害羞 那张挺好看'), null, '名字在句中不因换行误转');
 
   // 集成：模型只吐裸文件名时，reply 应给 sticker 而不是文字
   llmQueue.push({ content: 'shy_害羞' });
@@ -2139,6 +2161,13 @@ test('表情包复读兜底：模型吐裸文件名/历史标记/正文末尾缀
   const out3 = await brain.reply('谁欺负你了', { qq: '48003', peer: 'p:48003', name: '小己', fids: [] });
   assert.equal(out3.sticker, 'shy_害羞', '末尾标记转成图');
   assert.equal(out3.text, '揍谁呀，我打不过的，尾巴一拍水花全溅自己身上', '正文原样保留，不丢话');
+
+  // 集成：线上原样——正文夹表情名末尾缀独白，reply 出来正文干净、图单发、独白不漏
+  llmQueue.push({ content: '上班呢，还捧着心过来，行吧，我收下了。\n一早上来就夸我，我这不是好好在这儿待着嘛。\nshy_害羞\n<br> （老大这算闲着还是摸鱼，上班不是该忙着呢）' });
+  const out4 = await brain.reply('你好乖', { qq: '48004', peer: 'p:48004', name: '小庚', fids: [] });
+  assert.equal(out4.sticker, 'shy_害羞', '中间行表情名转真图');
+  assert.match(out4.text, /一早上来就夸我/, '两段正文都留着');
+  assert.doesNotMatch(out4.text, /shy_害羞|<br>|摸鱼/, '文件名、HTML 标签、括号独白都不漏');
 
   // 模型正常调了工具时不动（已经有 sticker 就不重复转）
   llmQueue.push({ content: '嗯哼' });

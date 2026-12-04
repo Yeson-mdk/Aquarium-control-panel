@@ -525,6 +525,7 @@ ${view.insights.length > 150 ? '\n活着的洞察超过 150 条了：新洞察�
 从上面的记忆里归纳 0~2 条洞察：
 - 每条一句结论、第三人称；from 填支撑它的记忆 id（1~3 个，必须真实存在于上面）；why 一句话依据，给人看的。
 - 只许归纳上面给出的记忆：和它们明显矛盾的结论、它们里面没有的对话、场景、事件，一律不许写。
+- 小世界里的事（带「小世界·」前缀的记忆）是关于虚构角色的经历，不是她的真实社交。可以从虚构经历里归纳「她在小世界里的体验和感受」，但不许从虚构互动里归纳关于真实朋友的结论——真实朋友的行为模式只能从不带「小世界·」前缀的真实社交记忆里归纳。
 - 洞察可以是关于朋友、群友的结论——那是关于他们的判断，不是她自己性格的变化。
 - 和现有洞察意思重复的不写；现有洞察被新记忆推翻的，把它的 id 放进 retire。
 - 宁可空着，不硬凑。
@@ -795,11 +796,14 @@ export async function maybeEvolvePersona(now = Date.now(), { force = false } = {
   // 群/好友对话的条目不进（带 g:/p: 钥匙，或还没带钥匙的老条目用「群·xxx」开头认，注意带前引号）——
   // 连由它们合成的印象也不进（印象会继承钥匙）。朋友改变不了她的性格。
   const pub = (e) => (e.keys || []).some((k) => /^[gp]:/.test(k)) || /^「(群|私)·/.test(e.text);
+  // 三通道·身份不接：小世界记忆是 kind:'watch'，正好撞白名单——不显式排除就会拿虚构社交长她的人设。
+  // domain 标签优先，前缀兜底（合成进 gist 的条目可能不带 domain，但正文仍有「小世界·」）。
+  const virtual = (e) => e.domain === 'physical' || String(e.text || '').startsWith('小世界·');
   // memoryView 的 recent/gists 都是「新的在前」：合并后按时间重排、去重，取最近的 25 条。
   // 别用 slice(-25)——那会取到最老的 25 条，人设会照着几个月前的记忆长。
   const seen = new Set();
   const mine = [...view.gists, ...view.recent]
-    .filter((e) => ['watch', 'gist', 'chat', 'self', 'social'].includes(e.kind) && !pub(e))
+    .filter((e) => ['watch', 'gist', 'chat', 'self', 'social'].includes(e.kind) && !pub(e) && !virtual(e))
     .sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0))
     .filter((e) => { if (seen.has(e.id)) return false; seen.add(e.id); return true; })
     .slice(0, 25);

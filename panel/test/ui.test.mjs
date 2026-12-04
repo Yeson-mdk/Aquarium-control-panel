@@ -45,11 +45,15 @@ test('活动记录：剔除 perceive 群背景（防刷屏），但保留 big_ev
 });
 
 test('记忆页「日子」必须读后端全量 days，不能从被挤爆的 recent 里筛', () => {
-  assert.match(src, /const days = mem\?\.days \|\| keep\.filter/,
+  assert.match(src, /const days = \(mem\?\.days \|\| keep\.filter/,
     'renderMemories 的 days 必须优先读 mem.days；退回 recent 筛会让刷视频经历被高频群背景挤出窗口');
   const memSrc = readFileSync(join(fileURLToPath(new URL('../memory.mjs', import.meta.url))), 'utf-8');
-  assert.match(memSrc, /days: live\.filter\(\(e\) => EXPERIENCE\.has\(e\.kind\)\)\.reverse\(\)/,
-    'memoryView 必须给面板提供独立的全量经历列表 days');
+  assert.match(memSrc, /days: live\.filter\(\(e\) => EXPERIENCE\.has\(e\.kind\) && e\.source !== 'worldx'\)\.reverse\(\)/,
+    'memoryView 必须给面板提供独立的全量经历列表 days（小世界条目单走 world 路，不混进日子）');
+  // 批次③.6：小世界记忆独立子标签——WorldX 一天几十 tick，混在日子里两边互相淹没
+  assert.match(src, /data-v="world"/, '记忆页要有「小世界」子标签');
+  assert.match(src, /S\.memSub === 'world' \? worldHtml/, '小世界子标签要接进面板切换');
+  assert.match(memSrc, /world: live\.filter\(\(e\) => e\.source === 'worldx'\)\.reverse\(\)/, 'memoryView 必须单给 worldx 条目一路 world');
 });
 
 test('记忆页「印象·日结」读后端全量 gistsAll，前端分页而非截断', () => {

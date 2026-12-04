@@ -94,7 +94,7 @@ function backfill() {
     }));
 }
 
-function entry({ ts = nowIso(), kind, text, keys = [], imp = 3, src }) {
+function entry({ ts = nowIso(), kind, text, keys = [], imp = 3, src, domain, source }) {
   const e = {
     id: `${Date.parse(ts).toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     ts, kind, text: String(text).replace(/\s+/g, ' ').trim().slice(0, 200),
@@ -105,6 +105,11 @@ function entry({ ts = nowIso(), kind, text, keys = [], imp = 3, src }) {
   };
   // 原话锚点（记忆升级阶段一）：日结条目带上支撑它的原话片段，人工排查「她记的是不是编的」时对账用
   if (Array.isArray(src) && src.length) e.src = src.map((s) => String(s).slice(0, 80)).slice(0, 2);
+  // ── WorldX 阶段三·C：域标签（physical/digital）+ 来源标签（worldx/qq/bilibili）──
+  // 只在传了的时候存；旧条目不传就没有这两个字段，recall 时按「无 domain = digital」兜底。
+  // memdb 暂不加列、recall 不加权、scopeVisible 不管——physical 产 kind:'watch' 且不带 keys，天然不受 2.8 管辖。
+  if (domain) e.domain = String(domain).slice(0, 12);
+  if (source) e.source = String(source).slice(0, 12);
   return e;
 }
 
@@ -297,8 +302,11 @@ export function memoryView(n = 30) {
     total: live.length,
     gistCount: live.filter(isGist).length,
     recent: live.slice(-n).reverse(),
-    // 面板「记忆 → 日子」专用：全量经历，倒序；前端的按天分组只管展示
-    days: live.filter((e) => EXPERIENCE.has(e.kind)).reverse(),
+    // 面板「记忆 → 日子」专用：全量经历，倒序；前端的按天分组只管展示。
+    // 小世界（WorldX）的经历单拎一路（world），不混进日子——两边节奏差太多，混在一起互相淹没
+    days: live.filter((e) => EXPERIENCE.has(e.kind) && e.source !== 'worldx').reverse(),
+    // 面板「记忆 → 小世界」专用：WorldX 小镇的经历全量倒序（domain:physical, source:worldx）
+    world: live.filter((e) => e.source === 'worldx').reverse(),
     gists: live.filter(isGist).slice(-n).reverse(),
     // 面板「印象·日结」专用：全量。gists 的 n 条窗口是 mind.mjs 人设更新 / recall-check.mjs 自检在用的，
     // 不能改语义；面板要看到更早的印象就得单开一路（2026-11-25：日结高频把 50 条窗口占满，印象全被挤出去）。
