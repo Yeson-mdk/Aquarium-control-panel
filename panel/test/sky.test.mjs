@@ -67,10 +67,15 @@ test('skyText：有地点就说天气、日落、月亮；天气一小时只查�
 test('skyText：天气查不到也照样说时间；没地点只说时间', async () => {
   const boom = async () => { throw new Error('offline'); };
   const t = await sky.skyText({ now: new Date('2026-10-21T12:00:00+08:00'), cfg: { lat: 30, lon: 120 }, fetchFn: boom });
-  assert.match(t, /^现在是 10月21日/);
+  assert.match(t, /^现在是 2026年10月21日/);
   assert.match(t, /太阳还挂着/);
   const bare = await sky.skyText({ now: new Date(2026, 9, 21, 9, 30), cfg: { place: '' } });
-  assert.equal(bare, '现在是 10月21日 周三 上午 09:30。');
+  assert.equal(bare, '现在是 2026年10月21日 周三 上午 09:30。');
+});
+
+test('skyText：日期带年份——模型不再从「昨天」脑补成 2025 年（2026-12-03 查资料问错年份）', async () => {
+  const bare = await sky.skyText({ now: new Date(2026, 11, 3, 9, 49), cfg: { place: '' } });
+  assert.equal(bare, '现在是 2026年12月3日 周四 上午 09:49。');
 });
 
 test('weather：没填高德 Key 就不看天气；只存了经纬度的老配置会先反查一次区域编码', async () => {

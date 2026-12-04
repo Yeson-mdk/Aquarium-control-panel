@@ -228,7 +228,7 @@ function fakeNames(text, src, speakers) {
  * 防水楼：同文和纯表情过滤后不足 6 条不结；防热群：同人连发并成一行、超 150 条只留最近的；
  * 防编造：人名校验 + src 原话锚点；items 超 8 条按重要程度留最高的。
  */
-export async function digestGroup(peer, { since, remember, now = Date.now() } = {}) {
+export async function digestGroup(peer, { since, remember, now = Date.now(), retryMs = 8000 } = {}) {
   const isGroup = String(peer).startsWith('g:');
   const label = `${isGroup ? '群' : '私'}·${String(peer).slice(2)}`; // 群名没地方存，先用群号/QQ号，认得出是哪个
   // 有上次日结的时间戳就从那切（跨午夜不断档）；没有（第一次跑）才从今天零点起，不回溯历史
@@ -282,26 +282,31 @@ ${body}
   // 旧代码静默吞掉 → 日志只显示"记了 0 条"，分不清模型真判空还是调用失败（2026-11-25 排障）。
   // 低温 + 阶梯重试：第一次用封顶后的全文，再失败逐级砍半（只留更近的聊天），避开网关冷却窗，
   // 彻底失败打一条带原始输出 + prompt 字数的告警，方便事后核对（2026-11-26 补）。
-  let j = null, out = '', parseErr = null, promptLen = 0, usedAttempt = 0;
+  let j = null, out = '', parseErr = null, promptLen = 0, fullLen = 0, usedAttempt = 0;
   for (let attempt = 0; ; attempt++) {
     const budget = Math.max(600, Math.ceil(chatBody.length / (2 ** attempt)));
     const body = chatBody.slice(-budget);
+    const messages = makeMessages(body);
     promptLen = body.length;
+    fullLen = messages.reduce((n, m) => n + String(m.content).length, 0);
     usedAttempt = attempt + 1;
     try {
-      out = String(await llm.chat(makeMessages(body), { maxTokens: 700, temperature: 0.15, tag: 'qq', essential: true }) || '');
+      // 1500：618 条那种大群要给 8 条带 src 的 JSON，模型前置/推理吃得多；
+      // 原来 700 时正文砍到 1186 字仍连续空回包，小群却正常——是输出预算不够，不是输入太长（2026-12-04 排障）。
+      out = String(await llm.chat(messages, { maxTokens: 1500, temperature: 0.15, tag: 'qq', essential: true }) || '');
       j = llm.looseJson(out);
       break;
     } catch (e) {
       parseErr = e;
       if (/预算用完|额度用完/.test(String(e?.message || ''))) break;
       if (attempt >= 2) break; // 最多 3 次
-      await new Promise((r) => setTimeout(r, 2000));
+      // 8 秒：三个群串行跑，大群排最后容易撞上网关限流窗；2 秒内连问 3 次全在窗里白烧（底层还会各自重试 1 次）
+      await new Promise((r) => setTimeout(r, retryMs));
     }
   }
   if (parseErr && !j) {
-    // 全失败：保留 0 条的旧行为不炸，但把原始输出和 prompt 规模露出来，下次看日志就能判是长度顶住还是真没得结
-    try { logAction({ kind: 'qq', source: 'auto', ok: false, detail: `⚠️ ${label} 日结没能解析（读了 ${talk.length} 条，prompt ${promptLen} 字第 ${usedAttempt} 次）：${String(parseErr.message || parseErr).slice(0, 60)}｜原文：${out.slice(0, 160) || '（空回包）'}` }); } catch { /* 日志不挡日结 */ }
+    // 全失败：保留 0 条的旧行为不炸。带上正文开头，下次一眼能判是内容触发限流还是单纯调用失败
+    try { logAction({ kind: 'qq', source: 'auto', ok: false, detail: `⚠️ ${label} 日结没能解析（读了 ${talk.length} 条，正文 ${promptLen} 字/完整 ${fullLen} 字第 ${usedAttempt} 次）：${String(parseErr.message || parseErr).slice(0, 60)}｜原文：${out.slice(0, 80) || '（空回包）'}｜聊天开头：${chatBody.slice(0, 60)}` }); } catch { /* 日志不挡日结 */ }
   }
   const dropped = [];
   const items = (j && Array.isArray(j.items) ? j.items : [])

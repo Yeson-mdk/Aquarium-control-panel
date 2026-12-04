@@ -53,6 +53,15 @@ test('research：走模型接口的服务端联网工具，来源从 annotations
   assert.ok(r.ms >= 0);
 });
 
+test('research：查资料 prompt 注入当天日期，别让模型从「昨天」脑补成 2025 年', async () => {
+  let prompt = '';
+  await dsh.research('巴菲特目前是否还在世', {
+    run: async (p) => { prompt = p; return { text: 'ok', tools: [], ms: 0 }; },
+  });
+  assert.match(prompt, new RegExp(`今天是 ${store.localDate()}`), '注入本地当天日期，不是 UTC / 训练时的年份');
+  assert.match(prompt, /别按训练时的年份/);
+});
+
 test('research：开关关着 / 没配 key 都说清楚，一次都不调', async () => {
   const brain = await import('../qq/brain.mjs');
   const n0 = calls.length;

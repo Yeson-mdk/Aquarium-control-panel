@@ -523,7 +523,12 @@ async function deliver(out, peer = 'owner') {
   // 点歌时那句「唱啦」必须排在音频后面：交给 singThenSay 在歌真正发出去后再发，
   // 这里先别发文字——不然群里先看到话、几十秒后才听到歌，像说了空话（2026-11-18）。
   if (t && !out.singingTask) {
-    if (Number(tuning().gate.mergeSend) > 0) await sendText(t, undefined, peer, at); // 一轮只发一条：换行留在同一个气泡里，[TO:] 解析出的 @ 照旧带
+    const merge = Number(tuning().gate.mergeSend);
+    // 一轮只发一条：换行留在同一个气泡里，[TO:] 解析出的 @ 照旧带。
+    // merge=2 再多一步：把 \n 保守并成一句话（只吃换行、不动句号，读起来是一段随手打的字）——
+    // 模型常在正文后另起一段抖旧事（「今天3号。\n\n对了那张图没存下来…」），并成一句就不显眼了。
+    const body = merge >= 2 ? t.replace(/\s*\n+\s*/g, '') : t;
+    if (merge > 0) await sendText(body, undefined, peer, at);
     else await sendChatLines(t, peer, at);
   }
   if (out.research) doResearch(out.research, peer);

@@ -387,23 +387,35 @@ function freeAware(convo, now = Date.now()) {
   return { recent, lastMin, saidLast };
 }
 
-/** 聊天记录 → messages。隔了很久的，在那句前面标一下 */
+/** 聊天记录 → messages。跨天的旧条打绝对日期锚点；同一天隔很久的标相对间隔。 */
 function history(list) {
   const out = [];
   let prev = 0;
+  let prevToday = false;
+  const today = localDate();
   for (const e of list) {
     const t = Date.parse(e.ts);
-    const gap = prev && t - prev > 3 * 3600_000 ? `（隔了 ${Math.round((t - prev) / 3600_000)} 小时）` : '';
+    const d = new Date(t);
+    // 跨天旧条：给绝对日期锚点 [12-02 01:22]，模型一眼认出是昨天的话，不会当成眼下这批消息接。
+    // 旧代码只标「（隔了 N 小时）」相对间隔且被当记录格式忽略：她回「今天几号」时照样把 12-02
+    // 那句「存图没成功」抖出来找补（2026-12-03 案例）。今天的条不标——「此刻」段已经给了日期，省 token。
+    const isToday = localDate(d) === today;
+    const stamp = isToday ? '' : `[${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}] `;
+    // 相对间隔只在「两条都是今天」时标：跨天时旧条已有绝对日期、今天这条再挂个「（隔了26小时）」
+    // 就成了没人看的记录格式（正是旧代码翻旧账的成因），干脆都不标。
+    const gap = isToday && prevToday && t - prev > 3 * 3600_000 ? `（隔了 ${Math.round((t - prev) / 3600_000)} 小时）` : '';
     prev = t;
+    prevToday = isToday;
     const tag = { sticker: '[发了表情包] ', voice: '[发了语音] ', proactive: '[你主动找他] ', report: '[后台汇报] ', notice: '[提醒] ' }[e.kind] || '';
     // 历史自污染治理：她过去偶尔的八股回复（命中 ≥2 类鱼八股特征）会原样当 assistant 范文反复出现，
     // 模型接着模仿它，八股就自我延续了。降权成「大意」——聊了什么还看得到，逐字句式学不成了；
-    // 「（大意是：…）」和「（隔了 N 小时）」同属记录格式，不会被当话说出去
+    // 别假设「记录格式不会被当话说出去」——跨天锚点就被模型照抄过一次（12-04），tidyReply 有清洗兜底。
+    // 这里降权成「大意」是为了不让逐字句式被模仿，跟时间戳那类是两回事。
     if (e.from === 'her' && !tag && baguScore(e.text) >= 2) {
-      out.push({ role: 'assistant', content: `${gap}${baguRewrite(e.text)}` });
+      out.push({ role: 'assistant', content: `${gap}${stamp}${baguRewrite(e.text)}` });
       continue;
     }
-    out.push({ role: e.from === 'owner' ? 'user' : 'assistant', content: `${gap}${tag}${e.name ? `[${e.name}] ` : ''}${e.text}` });
+    out.push({ role: e.from === 'owner' ? 'user' : 'assistant', content: `${gap}${stamp}${tag}${e.name ? `[${e.name}] ` : ''}${e.text}` });
   }
   return out;
 }
@@ -453,6 +465,10 @@ export function tidyReply(text) {
     })
     .filter((l) => l !== null).join(String.fromCharCode(10));
   const cleaned = noMarks
+    // 她把 history 里的跨天锚点 [12-02 01:22] 当自己的说话前缀照抄了（2026-12-04 私聊实测：
+    // 连着三条回复都带 [12-04 09:24]，时间还固化在第一条上）。锚点不能删——12-03「翻旧账」正是靠它治的，
+    // 且她翻出的是自己昨天说的话，去掉更完蛋。只能出路口兜底：严格匹配行首时间戳，不碰正文里的正常时间。
+    .replace(/^\[\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}\]\s*/gm, '')
     .replace(/\[语音[:：][^\]]*\]/g, '').replace(/<\|audio_\d+\|>/g, '') // 她想把「附带的语音」标出来时会编 [语音:<|audio_1|>] 这种——音频是系统发的，滤掉
     // 输入侧的占位标记被她原样复读出来（2026-11-18 群测「[卷心菜]（@了你，什么都没说）」）：
     // 表情包摘要 / 图片视频语音文件卡片 / QQ 表情，都是给模型看上下文的格式，不是要说的话
@@ -504,6 +520,8 @@ export function stickerEcho(text) {
  * 返回 { text, sticker, voice, task }，由调用方发出去。
  */
 export async function reply(text, { model, fids = [], qq, peer = 'owner', name = '', imgs = [], free = false, solo = true, batchSize = 1 } = {}) {
+  // 聊天模型独立于后台主模型：网关和 Key 都从 qq.* / secrets.qqModelApiKey 取
+  const chat = llm.chatModelOpts(model);
   const isOwner = String(qq || readConfig().qq.ownerQQ) === String(readConfig().qq.ownerQQ);
   const tools = isOwner ? toolDefs() : toolDefs().filter((t) => PUBLIC_TOOLS.includes(t.function.name));
   // ── 追加式上下文（5 天）：这几天这个对话的原文全带（号主/好友/群各用各的，互不串），
@@ -576,7 +594,7 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
   const out = { peerKey: peer, isOwner, name, speakerQq: qq, imgs: imgs.slice(0, 3) }; // 这条消息里看过的图，留着让她看上就存成表情包；isOwner/name 让门禁和赴约认出「号主在群里说话」
   let cap = 600; // 撞输出上限（finish=length）会把半句话发出去、句尾的 [FAV] 也截掉：升一档再试一次
   for (let i = 0; i < 4; i++) {
-    const r = await llm.chatRawWithFallback(msgs, { tools, maxTokens: cap, temperature: 0.85, tag: 'qq', essential: true, model });
+    const r = await llm.chatRawWithFallback(msgs, { tools, maxTokens: cap, temperature: 0.85, tag: 'qq', essential: true, ...chat });
     if (r.finish === 'length') {
       if (cap === 600) {
         cap = 1200; // 这轮的额度被工具参数抢掉了也会掐：后面的轮次统一升档
@@ -601,7 +619,7 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
   //    自由插嘴（free）不进这里——她选择潜水是她的自由，SKIP 早返回了，轮不到这段 ──
   if (!free && String(text).split('\n').some((l) => /^(来个表情|来一张)$/.test(l.trim())) && !out.sticker && !out.voice) {
     console.error('[qq] 命令重试：明说要图她没给，降温度再问一次');
-    let r2 = await llm.chatRawWithFallback(msgs, { tools, maxTokens: 600, temperature: 0.4, tag: 'qq', essential: true, model });
+    let r2 = await llm.chatRawWithFallback(msgs, { tools, maxTokens: 600, temperature: 0.4, tag: 'qq', essential: true, ...chat });
     for (let j = 0; j < 2 && r2.toolCalls?.length; j++) {
       msgs.push({ role: 'assistant', content: r2.content || '', tool_calls: r2.toolCalls });
       for (const c of r2.toolCalls) {
@@ -611,7 +629,7 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
         try { result = await runTool(c.function?.name, args, out); } catch (e) { result = `出错了：${e.message}`; }
         msgs.push({ role: 'tool', tool_call_id: c.id, content: String(result).slice(0, 2000) });
       }
-      r2 = await llm.chatRawWithFallback(msgs, { tools, maxTokens: 600, temperature: 0.4, tag: 'qq', essential: true, model });
+      r2 = await llm.chatRawWithFallback(msgs, { tools, maxTokens: 600, temperature: 0.4, tag: 'qq', essential: true, ...chat });
     }
     if (r2.content) { out.text = tidyReply(r2.content); out.favRaw = r2.content; }
   }
@@ -654,7 +672,7 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
   if (baguHitsNow >= 2 && baguRollBudget()) {
     const hits = baguHitsNow;
     try {
-      const r3 = await llm.chatRawWithFallback(msgs, { maxTokens: cap, temperature: 0.95, tag: 'qq', essential: true, model });
+      const r3 = await llm.chatRawWithFallback(msgs, { maxTokens: cap, temperature: 0.95, tag: 'qq', essential: true, ...chat });
       const t3 = tidyReply(r3.content);
       if (t3 && !isThinkingOutLoud(t3) && baguScore(t3) < hits) {
         out.text = t3;

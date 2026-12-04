@@ -96,6 +96,7 @@ function autopilotView() {
     llmReady: llm.llmReady(),
     llmUsage: llm.usageView(),
     hasKey: !!readSecrets().llmApiKey,
+    hasChatKey: !!readSecrets().qqModelApiKey,
     hasEmbedKey: !!(readSecrets().embeddingApiKey || readSecrets().modelscopeToken),
     embeddingUrl: llm.embedUrl(),
     hasAmapKey: !!readSecrets().amapKey,
@@ -313,11 +314,12 @@ const routes = {
   // 自动养号
   'GET /api/autopilot': async () => autopilotView(),
   'POST /api/autopilot/config': async (_q, b) => {
-    const { llmApiKey, qqAppId, qqAppSecret, qqOpenId, onebotToken, modelscopeToken, embeddingApiKey, amapKey, ...patch } = b;
+    const { llmApiKey, qqModelApiKey, qqAppId, qqAppSecret, qqOpenId, onebotToken, modelscopeToken, embeddingApiKey, amapKey, ...patch } = b;
     if (typeof modelscopeToken === 'string' && modelscopeToken.trim()) writeSecrets({ modelscopeToken: modelscopeToken.trim() });
     if (typeof embeddingApiKey === 'string' && embeddingApiKey.trim()) writeSecrets({ embeddingApiKey: embeddingApiKey.trim() }); // 向量专用密钥，只存本机，留空不改
     if (typeof amapKey === 'string' && amapKey.trim()) writeSecrets({ amapKey: amapKey.trim() }); // 高德 Key（天气 + 经纬度），只存本机 secrets.json，留空不改
     if (typeof llmApiKey === 'string') writeSecrets({ llmApiKey: llmApiKey.trim() });
+    if (typeof qqModelApiKey === 'string') writeSecrets({ qqModelApiKey: qqModelApiKey.trim() }); // 聊天专用 Key，留空 = 复用主模型 Key
     if (typeof onebotToken === 'string' && onebotToken.trim()) writeSecrets({ onebotToken: onebotToken.trim() });
     // QQ 提醒的凭证：只存本机 secrets.json，留空表示不改
     for (const [k, v] of Object.entries({ qqAppId, qqAppSecret, qqOpenId })) {

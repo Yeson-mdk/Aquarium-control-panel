@@ -457,7 +457,7 @@ test('阶段一 digestGroup：解析彻底失败打告警留原始输出，不�
   // 三次都吐纯文字（mock 队列耗尽会回「嗯嗯」也是 JSON 解析失败，但原始输出就丢了）
   llmQueue.push({ content: '今天群里净是图片，也没什么好记的' }, { content: '今天群里净是图片，也没什么好记的' }, { content: '今天群里净是图片，也没什么好记的' });
   const before = store.readActions().length;
-  const r = await owner.digestGroup(g, { remember: () => {} });
+  const r = await owner.digestGroup(g, { remember: () => {}, retryMs: 0 });
   assert.equal(r.items, 0, '全失败仍是 0 条，不炸');
   const added = store.readActions().slice(before);
   assert.ok(added.some((a) => /日结没能解析/.test(a.detail || '') && /今天群里净是图片/.test(a.detail || '')), '告警日志带原始输出，能分辨调用失败还是真判空');
@@ -470,14 +470,17 @@ test('阶段一 digestGroup：超长聊天封顶 6000 字、重试逐级砍半�
   for (let i = 0; i < 120; i++) owner.logChat({ from: 'owner', name: i % 2 ? '甲' : '乙', text: `第${i}句`.padEnd(80, '字'), peer: g });
   // 三次都空回包（mock 队列耗尽回「嗯嗯」，looseJson 一样解析失败）
   const before = store.readActions().length;
-  const r = await owner.digestGroup(g, { remember: () => {} });
+  const r = await owner.digestGroup(g, { remember: () => {}, retryMs: 0 });
   assert.equal(r.items, 0, '全失败仍 0 条不炸');
-  const calls = llmCalls.slice(-3).map((c) => c.messages.at(-1).content);
+  const reqs = llmCalls.slice(-3);
+  const calls = reqs.map((c) => c.messages.at(-1).content);
   assert.ok(calls[0].length > 6000 && calls[0].length < 7000, '首轮封顶在 6000 字上下，不是上万字');
   assert.ok(calls[1].length < calls[0].length && calls[2].length < calls[1].length, '重试逐级砍半');
   assert.ok(!calls[0].includes('水文第0条'), '从尾部取最近的，开头的水文被裁掉');
+  assert.ok(reqs.every((c) => c.max_tokens === 1500), '输出预算 1500：大群要吐 8 条带 src 的 JSON，700 会把 content 挤空');
   const alerted = store.readActions().slice(before).find((a) => /日结没能解析/.test(a.detail || ''));
-  assert.ok(alerted && /prompt \d+ 字第 3 次/.test(alerted.detail), '告警带 prompt 字数和重试次数，能一眼判是长度顶住');
+  assert.ok(alerted && /正文 \d+ 字\/完整 \d+ 字第 3 次/.test(alerted.detail), '告警带正文/完整字数与重试次数');
+  assert.ok(alerted && /聊天开头：/.test(alerted.detail), '告警带聊天开头，下次能判是不是内容触发限流');
   llmQueue.length = 0;
 });
 
@@ -763,6 +766,27 @@ test('连发：回复带换行就拆成几条短消息，中间隔一下', async
   assert.equal(all.length, texts.length + 2, '没有多出来的空消息');
   qq.stop();
 });
+test('mergeSend=2：一轮合成一条，换行并成一句话，句号还在', async () => {
+  const { writeTuning, resetTuning } = await import('../qq/tuning.mjs');
+  writeTuning({ gate: { mergeSend: 2 } });
+  store.writeConfig({ qq: { mode: 'onebot', ownerQQ: '10086', reachOut: false } });
+  globalThis.WebSocket = FakeWS;
+  const qq = await import('../qq/index.mjs');
+  qq.start();
+  await sleep(30);
+  const ws = FakeWS.last;
+  llmQueue.push({ content: '今天12月3号啊，周四。\n\n对了那张星空的图没存下来，别急。' });
+  ws.push(privateMsg(10086, [{ type: 'text', data: { text: '今天几号' } }]));
+  await sleep(3200);
+  const sent = ws.sent.filter((x) => x.action === 'send_private_msg' && x.params.user_id === 10086).map((x) => x.params.message[0].data.text);
+  const last = sent.at(-1);
+  assert.equal(sent.length, 1, '一轮只发一条，没有拆条');
+  assert.ok(!last.includes('\n'), '换行被并掉');
+  assert.ok(last.includes('周四。对了'), '句号留着，两段顺成一句');
+  resetTuning();
+  qq.stop();
+});
+
 test('连发被打断：私聊里他趁打字的空档插话，排队的旧条不再发', async () => {
   store.writeConfig({ qq: { mode: 'onebot', ownerQQ: '10086', reachOut: false } });
   globalThis.WebSocket = FakeWS;
@@ -1122,7 +1146,7 @@ test('追加式上下文：5 天内全带、5 天外交给记忆层、太长压�
     ].join('\n') + '\n');
     llmQueue.push({ content: '嗯[FAV:{"d":0,"why":"闲聊"}]' });
     await brain.reply('在吗', { peer: 'p:ctxold', qq: '30098', name: '老友' });
-    assert.ok(llmCalls.at(-1).messages.some((m) => m.content === '三天前的话也要带'), '5 天内：三天前的原话也带');
+    assert.ok(llmCalls.at(-1).messages.some((m) => /^\[\d{1,2}-\d{2} \d{2}:\d{2}\] 三天前的话也要带$/.test(String(m.content))), '5 天内：三天前的原话也带（跨天条带日期锚点）');
     assert.ok(!JSON.stringify(llmCalls.at(-1).messages).includes('六天前的话滚去记忆层'), '5 天外：不再进上下文（归记忆层管）');
     rmSync(F2, { force: true });
 
@@ -1150,6 +1174,26 @@ test('追加式上下文：5 天内全带、5 天外交给记忆层、太长压�
     rmSync(F, { force: true }); rmSync(C, { force: true });
   }
 });
+test('历史聊天跨天带绝对日期锚点：昨天的旧话一眼能认出，不会当成眼下这批接', async () => {
+  const { appendFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { DATA } = await import('./_env.mjs');
+  const F = join(DATA, 'qq-chat-p_anchor.jsonl');
+  const iso = (ms) => new Date(ms).toISOString();
+  const now = Date.now();
+  appendFileSync(F, [
+    JSON.stringify({ ts: iso(now - 26 * 3600_000), from: 'owner', text: '把这个存起来' }), // 昨天
+    JSON.stringify({ ts: iso(now - 60_000), from: 'owner', text: '今天几号' }),           // 今天
+  ].join('\n') + '\n');
+  llmQueue.push({ content: '今天3号[FAV:{"d":0,"why":"闲聊"}]' });
+  await brain.reply('再问一遍', { peer: 'p:anchor', qq: '30097', name: '锚点测试' });
+  const msgs = llmCalls.at(-1).messages.map((m) => m.content);
+  const old = msgs.find((c) => String(c).includes('把这个存起来'));
+  const today = msgs.find((c) => String(c).includes('今天几号'));
+  assert.ok(old && /^\[\d{1,2}-\d{2} \d{2}:\d{2}\] 把这个存起来$/.test(old), `跨天旧条带 [M-DD HH:mm] 锚点：${old}`);
+  assert.ok(today && today === '今天几号', '今天的条不加锚点（此刻段已给日期）');
+});
+
 test('聊天原文窗口天数面板可调（tuning.ctx.days）：改小只带近几天，拨回又全带', async () => {
   const { appendFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
@@ -1170,7 +1214,7 @@ test('聊天原文窗口天数面板可调（tuning.ctx.days）：改小只带�
     writeTuning({ ctx: { days: 5 } });
     llmQueue.push({ content: '嗯[FAV:{"d":0,"why":"闲聊"}]' });
     await brain.reply('还在吗', { peer: 'p:ctxdays', qq: '30100', name: '窗口测试' });
-    assert.ok(llmCalls.at(-1).messages.some((m) => m.content === '三天前的话也要带'), '拨回 5 天：又带上了');
+    assert.ok(llmCalls.at(-1).messages.some((m) => /^\[\d{1,2}-\d{2} \d{2}:\d{2}\] 三天前的话也要带$/.test(String(m.content))), '拨回 5 天：又带上了（跨天带锚点）');
   } finally {
     resetTuning();
     rmSync(F, { force: true });
@@ -1705,6 +1749,34 @@ test('[TO:名字] 换成真的 @：对得上人就 @，对不上就裸发', asyn
     assert.ok(!msg2.some((s) => s.type === 'at'), '对不上人就不 @，裸发');
     assert.equal(msg2[0].data.text, '你是谁呀', '标记照样剥掉');
   } finally {
+    qq.stop();
+  }
+});
+
+test('mergeSend=2 不误伤 [TO:]：剥标记、@ 照旧带、正文换行并掉', async () => {
+  const { writeTuning, resetTuning } = await import('../qq/tuning.mjs');
+  writeTuning({ gate: { mergeSend: 2 } });
+  store.writeConfig({ qq: { mode: 'onebot', ownerQQ: '10086', reachOut: false, audience: 'public' } });
+  globalThis.WebSocket = FakeWS;
+  const qq = await import('../qq/index.mjs');
+  qq.start();
+  await sleep(30);
+  const ws = FakeWS.last;
+  try {
+    ws.push({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 20002, self_id: 42, sender: { nickname: '小零同学' }, message: [{ type: 'text', data: { text: '我先说一句' } }] });
+    await sleep(200);
+    llmQueue.push({ content: '[TO:小零同学] 收到啦。\n\n这事儿我记下了。' });
+    ws.push({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 60002, self_id: 42, sender: { nickname: '路人甲' }, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: ' 你说说' } }] });
+    const until = async (fn, ms = 9000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await sleep(200); } return fn(); };
+    assert.ok(await until(() => ws.sent.some((x) => x.action === 'send_group_msg' && x.params.group_id === 777)), '她回了');
+    const sent = ws.sent.filter((x) => x.action === 'send_group_msg' && x.params.group_id === 777);
+    assert.equal(sent.length, 1, '一轮只发一条');
+    const parts = sent.at(-1).params.message;
+    assert.deepEqual(parts[0], { type: 'at', data: { qq: '20002' } }, '[TO:] 解析出的 @ 还在');
+    const body = parts.filter((p) => p.type === 'text').map((p) => p.data.text).join('');
+    assert.ok(!/\[TO:/.test(body) && !body.includes('\n'), '标记剥掉、换行并掉');
+  } finally {
+    resetTuning();
     qq.stop();
   }
 });

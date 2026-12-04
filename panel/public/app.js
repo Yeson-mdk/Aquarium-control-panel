@@ -910,7 +910,7 @@ async function pageBotscore(main) {
 // ─── 手感调参：插嘴打分权重 / 限流 / 防抖，全部外置在 data/tuning.json，存了立刻生效 ───
 const TUNE_LABELS = {
   topic: [['base', '底分'], ['pass', '直接过闸 ≥'], ['review', '进仲裁 ≥'], ['image', '带图'], ['memeImg', '梗图分'], ['direct', '指向她'], ['asks', '带提问'], ['cmd', '短指令'], ['attack', '被点名怼'], ['continuation', '话题延续'], ['freshEvent', '新事件陈述（0=关）'], ['replyToMe', '回她的话'], ['replyWindowMin', '「回她的话」窗口（分）'], ['overlapBase', '接续起步'], ['overlapStep', '接续步进'], ['overlapCap', '接续封顶'], ['emotion', '纯情绪'], ['shortOnly', '短句无信息'], ['repeatText', '重复表述'], ['cooldownRepeat', '冷却期重复'], ['noInfo', '无新信息'], ['cooldownSec', '冷却期（秒）']],
-  gate: [['debounceGroupMs', '群防抖（毫秒）'], ['debouncePrivateMs', '私聊防抖（毫秒）'], ['batchMaxWaitPrivateMs', '私聊合并最长等待（毫秒，0=关）'], ['batchMaxWaitGroupMs', '群合并最长等待（毫秒，0=关）'], ['batchMaxMsgs', '一批最多几条（0=不限）'], ['mergeSend', '一轮回复合成一条（1=是，0=拆条）'], ['jitterAmplitude', '抖动幅度（±比例 0~1）'], ['jitterFrequency', '抖动频率（0~1，0=关）'], ['jitterMinMs', '抖动范围下限（毫秒）'], ['jitterMaxMs', '抖动范围上限（毫秒）'], ['userRateWindowMin', '限流窗口（分钟）'], ['userRateMax', '窗口内最多回（次）'], ['herRateWindowMin', '她的熔断窗口（分钟）'], ['herRateMax', '窗口内她最多自由插嘴（句）'], ['pokeFreshSec', '拍一拍回头窗口（秒，0=关闸）'], ['pokeJitterRatio', '拍一拍窗口抖动（±比例）'], ['pokeFreshMinSec', '窗口下限（秒）'], ['pokeFreshMaxSec', '窗口上限（秒）']],
+  gate: [['debounceGroupMs', '群防抖（毫秒）'], ['debouncePrivateMs', '私聊防抖（毫秒）'], ['batchMaxWaitPrivateMs', '私聊合并最长等待（毫秒，0=关）'], ['batchMaxWaitGroupMs', '群合并最长等待（毫秒，0=关）'], ['batchMaxMsgs', '一批最多几条（0=不限）'], ['mergeSend', '一轮回复合成一条（0=拆条，1=一条，2=一条并成一句）'], ['jitterAmplitude', '抖动幅度（±比例 0~1）'], ['jitterFrequency', '抖动频率（0~1，0=关）'], ['jitterMinMs', '抖动范围下限（毫秒）'], ['jitterMaxMs', '抖动范围上限（毫秒）'], ['userRateWindowMin', '限流窗口（分钟）'], ['userRateMax', '窗口内最多回（次）'], ['herRateWindowMin', '她的熔断窗口（分钟）'], ['herRateMax', '窗口内她最多自由插嘴（句）'], ['pokeFreshSec', '拍一拍回头窗口（秒，0=关闸）'], ['pokeJitterRatio', '拍一拍窗口抖动（±比例）'], ['pokeFreshMinSec', '窗口下限（秒）'], ['pokeFreshMaxSec', '窗口上限（秒）']],
   fav: [['msgMax', '单条消息上限（±分）'], ['dayMax', '单日净分上限'], ['amp', '当天情绪放大倍数'], ['minDays', '老朋友α下限（天）'], ['lo', '好感下界'], ['hi', '好感上界'], ['decayEveryDays', '淡忘间隔（天）'], ['decayPer', '每次淡几分'], ['decayMax', '断太久一次最多淡'], ['keepDays', '走势留多少天']],
   ctx: [['days', '聊天原文带几天（1~30）']],
   sticker: [['ownerEvery', '号主私聊几条配一图'], ['friendEvery', '好友私聊几条配一图'], ['groupEvery', '群聊几条配一图']],
@@ -1204,12 +1204,12 @@ async function pageAutopilot(main) {
         <div class="cfg-box">
           <div class="sub-h">向量模型（记忆语义检索，选填）</div>
           <div class="cfg-grid">
-            <div><label class="f">接口地址</label><input data-path="llm.embeddingBaseUrl" value="${esc(c.llm.embeddingBaseUrl || '')}" placeholder="留空 = 魔搭官方" autocomplete="off"><div class="hint">任意 OpenAI 兼容的 embedding 服务都行：留空走魔搭（<code>api-inference.modelscope.cn/v1</code>），或填硅基流动 <code>https://api.siliconflow.cn/v1</code>、百炼 <code>https://dashscope.aliyuncs.com/compatible-mode/v1</code>、本地 Ollama <code>http://localhost:11434/v1</code> 等。<b>填基础地址就行</b>，带不带 <code>/embeddings</code> 都能认；DeepSeek 官方没有向量接口，别填它。</div></div>
-            <div><label class="f">模型 ID</label><input data-path="llm.embeddingModel" value="${esc(c.llm.embeddingModel || '')}" placeholder="留空 = 只用关键词" autocomplete="off"><div class="hint">embedding 模型的 ID，如魔搭 <code>Qwen/Qwen3-Embedding-0.6B</code>、硅基流动 <code>BAAI/bge-large-zh-v1.5</code>、百炼 <code>text-embedding-v3</code>。留空或填错都自动退回关键词，不影响聊天。</div></div>
-            <div><label class="f">向量接口密钥</label><input type="password" id="embeddingApiKey" placeholder="${ap.hasEmbedKey ? '已保存（留空不改）' : 'sk-…'}" autocomplete="new-password"><div class="hint">上面接口的 Key。留空 = 复用「QQ 连接」里的 ModelScope 令牌（走魔搭时用）。只存本机，不回传页面。</div></div>
+            <div><label class="f">接口地址</label><input data-path="llm.embeddingBaseUrl" value="${esc(c.llm.embeddingBaseUrl || '')}" placeholder="留空 = 魔搭官方" autocomplete="off"><div class="hint">留空 = 魔搭；其他 OpenAI 兼容 embedding 服务填基础地址即可。DeepSeek 没有向量接口。</div></div>
+            <div><label class="f">模型 ID</label><input data-path="llm.embeddingModel" value="${esc(c.llm.embeddingModel || '')}" placeholder="留空 = 只用关键词" autocomplete="off"><div class="hint">留空 = 只用关键词；填错自动退回关键词，不影响聊天。</div></div>
+            <div><label class="f">向量接口密钥</label><input type="password" id="embeddingApiKey" placeholder="${ap.hasEmbedKey ? '已保存（留空不改）' : 'sk-…'}" autocomplete="new-password"><div class="hint">留空 = 复用 ModelScope 令牌；只存本机。</div></div>
           </div>
           <div class="row"><button class="btn sm" id="embedTest" title="真打一条向量，看接口、模型 ID 和密钥能不能用">测试向量模型</button><span class="small muted" id="embedMsg"></span><span class="small muted" style="margin-left:auto">实际请求：<code>${esc(ap.embeddingUrl)}</code></span></div>
-          <div class="hint">换模型或换接口后，去 NAS 跑一次 <code>node panel/backfill-vec.mjs</code> 给旧记忆重打向量（不同模型维度不一样，旧向量对不上；可反复跑、断点续传）。</div>
+          <div class="hint">换模型后跑一次 <code>node panel/backfill-vec.mjs</code> 重打旧向量。</div>
         </div>
         <div class="sub-h">用量限制</div>
         <div class="cfg-grid">
@@ -1241,9 +1241,14 @@ async function pageAutopilot(main) {
           ${tog('qq.groupAt', '群里被@时回话', '公共模式：有人@她才接话（关掉后群里@了也不吭声）')}
           ${tog('qq.groupFree', '群里没@也让她插嘴', '开了她会看大家聊天，想搭腔就搭一句，跟得上连续对话；要不要插、插多密全由她自己定（活跃群会增加模型调用量）')}
           <div><label class="f">机器人名单</label><input data-path="qq.botQQs" value="${esc(Array.isArray(c.qq.botQQs) ? c.qq.botQQs.join(', ') : c.qq.botQQs || '')}" placeholder="群里其他机器人的 QQ，逗号隔开" autocomplete="off"><div class="hint">名单里的人只有在群里 @ 她才会接；叫名字、短指令、怼她都不接——几个模型在群里互相对话刷屏就是这么断掉的</div></div>
-          <div><label class="f">聊天模型</label><input data-path="qq.model" value="${esc(c.qq.model || '')}" placeholder="留空 = 跟主模型同款" autocomplete="off"><div class="hint">只管她开口回话用的模型（私聊、被@、插嘴都算），想聊天用好模型、总结打分日记这些后台活继续用便宜主模型，就填这里。留空＝跟主模型一样</div></div>
-          <div><label class="f">备用聊天模型</label><input data-path="qq.modelFallback" value="${esc(c.qq.modelFallback || '')}" placeholder="留空 = 不降档" autocomplete="off"><div class="hint">聊天主模型的 Key 失效、模型名/地址写错、余额不足时，自动换这个模型回话一次（会提醒你，6 小时不重复）。429/网络抖动不用它——主模型自己会重试。留空＝不降档</div></div>
           <div><label class="f">插嘴仲裁模型</label><input data-path="qq.reviewModel" value="${esc(c.qq.reviewModel || '')}" placeholder="deepseek-chat，留空 = 不仲裁" autocomplete="off"><div class="hint">插嘴打分拿不准的消息（2.8~4.8 分）先让这个便宜模型问一句「接不接」，说「不接」才拦下；留空就全放行。走主模型接口的 key，DeepSeek 官方填 deepseek-chat 就行</div><div class="row" style="margin-top:6px"><button class="btn sm" id="reviewTest">测试仲裁</button><span class="small muted" id="reviewMsg"></span></div></div>
+        </div>
+        <div class="sub-h">聊天模型（独立网关 / Key）</div>
+        <div class="cfg-grid qq-grid">
+          <div><label class="f">网关地址</label><input data-path="qq.modelBaseUrl" value="${esc(c.qq.modelBaseUrl || '')}" placeholder="https://api.deepseek.com" autocomplete="off"><div class="hint">OpenAI 兼容地址，填到 <code>/v1</code> 结尾；留空 = 跟主模型网关（主模型默认 DeepSeek 官方）。</div></div>
+          <div><label class="f">聊天模型</label><input data-path="qq.model" value="${esc(c.qq.model || '')}" placeholder="deepseek-chat" autocomplete="off"><div class="hint">只管她开口回话；后台草稿、打分、日记仍用主模型。</div></div>
+          <div><label class="f">聊天模型 API Key</label><input type="password" id="qqModelKey" placeholder="${ap.hasChatKey ? '已保存（清空则复用主模型 Key）' : '留空 = 复用主模型 Key'}" autocomplete="new-password"><div class="hint">填了就只给聊天用；只存本机，不回传页面。</div></div>
+          <div><label class="f">备用聊天模型</label><input data-path="qq.modelFallback" value="${esc(c.qq.modelFallback || '')}" placeholder="留空 = 不降档" autocomplete="off"><div class="hint">聊天模型报配置错时，切回主模型网关和 Key 用这个名字回话一次。</div></div>
         </div>
         <div class="hint" style="margin-top:8px">打分权重、限流、防抖这些手感参数在「<a href="#/tuning">手感调参</a>」页调，改完即存即生效。</div>
         <div class="sub-h">主动来找你</div>
@@ -1388,6 +1393,7 @@ async function pageAutopilot(main) {
     if (body.vip) delete body.vip.users; // 名单走单独的接口，别被这个页面里的旧名单覆盖
     const k = $('#llmKey').value.trim();
     if (k) body.llmApiKey = k;
+    body.qqModelApiKey = $('#qqModelKey')?.value.trim() || '';
     for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey']) {
       const v = $('#' + id)?.value.trim();
       if (v) body[id] = v;

@@ -150,10 +150,12 @@ export async function geocode(name, { fetchFn = fetch } = {}) {
 
 /**
  * 拼成给她看的一段，比如：
- * 「现在是 10月21日 周三 晚上 21:45。外面晴，29°C（体感 31°），湿度 59%；太阳 17:51 就落山了，今晚是盈凸月，亮了 86%。」
+ * 「现在是 2026年10月21日 周三 晚上 21:45。外面晴，29°C（体感 31°），湿度 59%；太阳 17:51 就落山了，今晚是盈凸月，亮了 86%。」
  */
 export async function skyText({ now = new Date(), cfg = readConfig().sky, fetchFn } = {}) {
-  const date = `${now.getMonth() + 1}月${now.getDate()}日 周${WEEK[now.getDay()]}`;
+  // 带年份：模型从「昨天」推得出月日，但没年份就会按训练时的年份脑补（2026-12-03 查资料问出「现在是2025年12月3日」）。
+  // 用本地时区的 getFullYear，不要用 toISOString().slice(0,10)——后者是 UTC，跨零点差一天。
+  const date = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 周${WEEK[now.getDay()]}`;
   const has = cfg?.enabled !== false && Number.isFinite(cfg?.lat) && Number.isFinite(cfg?.lon);
   if (!has) return `现在是 ${date} ${partOfDay(now)} ${hm(now)}。`;
 
