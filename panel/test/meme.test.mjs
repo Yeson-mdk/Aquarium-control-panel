@@ -73,6 +73,7 @@ test('memeText：没教过就是空的；教过的黑话给聊天提示带意思
     assert.match(t, /上船/);
     assert.match(t, /指加入了某个坑/);
     assert.match(t, /接得住/, '提示里带「接梗」分寸');
+    assert.ok(!/别硬塞|一场最多一个/.test(t), '不再压着不让用');
   } finally { rmSync(f, { force: true }); }
 });
 

@@ -197,7 +197,7 @@ export function memeText(k = 8) {
   const terms = readTerms();
   const names = Object.keys(terms);
   if (!names.length) return '';
-  return `号主教过你的黑话，已经是你自己会用的词了——别人提到接得住，自己吐槽、调侃的时候顺手带一个也自然（一场最多一个，别硬塞）：${names.slice(0, k).map((n) => `「${n}」= ${clip(terms[n].meaning, 30)}`).join('；')}`;
+  return `号主教过你的黑话，已经是你自己会用的词了——别人提到接得住，自己吐槽、调侃的时候顺手就用，想起哪个用哪个：${names.slice(0, k).map((n) => `「${n}」= ${clip(terms[n].meaning, 30)}`).join('；')}`;
 }
 
 /** 用了才算会：她真把黑话用进回复了就记一笔（跟 lingo.markUsed 配对，喂回挑词/淘汰） */

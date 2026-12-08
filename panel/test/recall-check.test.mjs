@@ -40,6 +40,25 @@ test('陷阱踩中要报警：查不存在的事翻出东西 = 有记忆在造�
   assert.match(store.readActions().at(-1).detail, /⚠️ 记忆对账/, '报警日志带 ⚠️');
 });
 
+test('独有词二次确认：二字片段碰撞不算造假，真含独有词照报（纯函数）', () => {
+  const hit = (text) => [{ text }];
+  // 2026-12-06 线上两条误报原文：只撞了通用二字片段，没有独有词
+  assert.equal(rc.trapLeak('群里谁中过彩票大奖', hit('「群·1132348370」失之东隅：（@蓝汐.By九月）群里谁最会通')).length, 0, '群里/里谁 碰撞不报');
+  assert.equal(rc.trapLeak('她养的那只会背圆周率的橘猫', hit('「群·1132348370」術：我那只会骂人')).length, 0, '那只/只会 碰撞不报');
+  // 真编出来的记忆：含独有词，一条不漏
+  assert.equal(rc.trapLeak('群里谁中过彩票大奖', hit('卷心菜 念叨上次群里中彩票大奖的事')).length, 1, '含「彩票」照报');
+  assert.equal(rc.trapLeak('她养的那只会背圆周率的橘猫', hit('她养了只会背圆周率的橘猫')).length, 1, '含「圆周率」照报');
+  // 没配独有词的陷阱（虚构居民）不受这道闸影响
+  assert.equal(rc.trapLeak('摊主老王', hit('摊主老王')).length, 1, '没配独有词的陷阱原样放行');
+});
+
+test('线上误报复现：群里闲聊撞了陷阱词，整轮对账不再误报（2026-12-06）', async () => {
+  memory.add({ kind: 'background', imp: 2, keys: ['g:1132348370'], text: '「群·1132348370」失之东隅：（@蓝汐.By九月）群里谁最会通' });
+  memory.add({ kind: 'background', imp: 2, keys: ['g:1132348370'], text: '「群·1132348370」術：我那只会骂人' });
+  const r = await rc.runRecallCheck();
+  assert.ok(!r.flags.some((f) => f.includes('群里谁最会通') || f.includes('我那只会骂人')), '两条真实群聊原文不再被当成造假');
+});
+
 test('陷阱表以代码为准：数据文件里存着旧词也不会盖过新表（2026-11-26 三花猫误报回归）', async () => {
   // 复刻线上误报：群里一张图的看图描述里带了「三花猫」，旧陷阱词被它撞上
   memory.add({ kind: 'background', imp: 2, keys: ['g:1124893144'], text: '「群·1124893144」Yeson：[图片：蓝发少女头顶趴着一只三花猫，意思是呆萌]' });

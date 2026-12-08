@@ -99,7 +99,7 @@ export function pick(e = readExp(), k = 3, today = localDate()) {
 export function expText(k = 3, today = localDate()) {
   const rows = pick(readExp(), k, today);
   if (!rows.length) return '';
-  return `你自己攒下的接人待物经验（都是你从自己的社交里悟出来的）：${rows.map((r) => `${r.text}`).join('；')}。接话之前想想有没有用得上的，有就照着做；没有就忘了它，千万别硬套。`;
+  return `你自己攒下的接人待物经验（都是你从自己的社交里悟出来的）：${rows.map((r) => `${r.text}`).join('；')}。接话时想想有没有用得上的，有就自然照着做；没有就跳过。`;
 }
 
 // ─── 每晚蒸馏：跟着睡前反思跑 ────────────────────────────────

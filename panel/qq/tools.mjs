@@ -328,6 +328,8 @@ export async function runTool(name, args, out) {
       }
       if (out.sticker) return '这次已经有一张了，一次最多一张';
       out.sticker = a.name;
+      // 号主点名跨会话发表情包：明确要求，豁免频率硬闸（发到别的会话本来就不走本轮计数）
+      if (a.target) out.stickerForced = true;
       return '好，会跟回复一起发';
     }
     case 'send_selfie': {
@@ -344,6 +346,7 @@ export async function runTool(name, args, out) {
         if (r !== null) return r; // 号主跨会话：已建任务；null=群友要自拍，落回就地糊弄
       }
       out.sticker = pick;
+      out.stickerForced = true; // 被要自拍才发，是明确要求，豁免频率硬闸
       return `好，随机发这张糊弄：${out.sticker}`;
     }
     case 'save_sticker': {

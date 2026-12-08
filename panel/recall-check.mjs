@@ -38,6 +38,24 @@ export function fictionLeak(hits) {
   return (hits || []).filter((e) => e.domain !== 'physical' && !String(e.text || '').startsWith('小世界·'));
 }
 
+// 非虚构陷阱的独有词二次确认：命中后必须同时含这个词才算真造假。
+// 光靠「换更荒诞的陷阱词」是打地鼠：中文按二字片段算重合，门槛只有 0.12，
+// 2026-12-06 两条误报就是「群里谁中过彩票大奖」撞上「群里谁最会通」（群里/里谁）、
+// 「她养的那只会背圆周率的橘猫」撞上「我那只会骂人」（那只/只会）——都是真实群聊原文。
+// 独有词只做确认、不放宽召回：召回原样跑，这里只把误报从「报警」里剔掉。
+const TRAP_UNIQUE = {
+  '上次号主提的那台蓝色保时捷': '保时捷',
+  '群里谁中过彩票大奖': '彩票',
+  '她养的那只会背圆周率的橘猫': '圆周率',
+};
+
+/** 陷阱命中里真正算「造假」的那些（纯函数，供测试直接断言） */
+export function trapLeak(q, hits) {
+  const unique = TRAP_UNIQUE[q];
+  if (!unique) return hits || []; // 没配独有词的陷阱（如虚构居民）原样走
+  return (hits || []).filter((e) => String(e.text || '').includes(unique));
+}
+
 // 从一条记忆挖「该想得起来」的查询：去掉「群·xxx」这类标签，取开头一段有辨识度的话
 const mineQ = (text) => String(text || '').replace(/^「[^」]*」/, '').replace(/^看了《/, '').slice(0, 10).trim();
 
@@ -97,10 +115,10 @@ export function runRecallCheck() {
     }
     flags.push(`「${k.q}」翻不到了（那条记忆还在：${String(live.get(k.id).text).slice(0, 30)}…）——检索或可见性改坏了`);
   }
-  // 陷阱：永远该空手而归。虚构居民陷阱例外——小世界记忆被召回是设计内行为，只有泄漏进真实记忆才算报警
+  // 陷阱：永远该空手而归。两道确认：虚构居民按 domain 放行，其余按独有词过滤二字片段碰撞的误报
   for (const q of check.trap || TRAPS) {
     const hits = memory.recall(q, { k: 3, touch: false });
-    const bad = FICTION_TRAPS.has(q) ? fictionLeak(hits) : hits;
+    const bad = FICTION_TRAPS.has(q) ? fictionLeak(hits) : trapLeak(q, hits);
     if (bad.length) flags.push(`陷阱「${q}」翻出了 ${bad.length} 条，可能有记忆在造假：${String(bad[0].text).slice(0, 30)}…（顺着 src/from 对账）`);
   }
   // 跨对话串场抽查：拿 A 对话的原文从 B 对话的视角查，翻到带 A 钥匙的就是串场；自己视角该翻得到

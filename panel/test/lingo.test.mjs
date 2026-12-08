@@ -50,18 +50,22 @@ test('lingoText：没学会就是空的；有词时给口癖提示带意思和�
     assert.match(t, /心态崩了/);
     assert.match(t, /这波直接破防了/, '例句带上，照着学用法');
     assert.match(t, /口癖/, '主动口吻：是自己说话会带的，不是被动词典');
+    assert.ok(!/别硬凑|冒一次就刚好/.test(t), '不再压着不让用');
   } finally { rmSync(f, { force: true }); }
 });
 
-test('pickDaily：睡前挑的优先、无效词滤掉；过期回落到按日期轮换，同一天选词稳定', () => {
+test('pickDaily：睡前挑的一直优先、无效词滤掉；词都被忘掉才回落轮换，同一天选词稳定', () => {
   const words = [1, 2, 3, 4, 5, 6].map((i) => ({ phrase: `词${i}`, meaning: 'x', at: '2026-11-01', last: '2026-11-01', n: 1 }));
   const a = lingo.pickDaily({ words }, 3, '2026-11-20');
   assert.equal(a.length, 3);
   assert.deepEqual(a, lingo.pickDaily({ words }, 3, '2026-11-20'), '同一天轮换结果一致（缓存友好）');
   const b = lingo.pickDaily({ words, daily: { date: '2026-11-20', phrases: ['词6', '词1', '不存在的词'] } }, 3, '2026-11-20');
   assert.deepEqual(b.map((w) => w.phrase), ['词6', '词1'], '睡前挑的优先、词库里没有的滤掉');
-  const c = lingo.pickDaily({ words, daily: { date: '2026-11-18', phrases: ['词1'] } }, 3, '2026-11-20');
-  assert.equal(c.length, 3, '过了保鲜期的 daily 回落到轮换');
+  // 隔很多天仍优先——这正是「明天想试着用起来」能落地的关键
+  const c = lingo.pickDaily({ words, daily: { date: '2026-11-18', phrases: ['词1'] } }, 3, '2026-12-07');
+  assert.deepEqual(c.map((w) => w.phrase), ['词1'], '过期 daily 仍优先，不再隔天失效');
+  const d = lingo.pickDaily({ words, daily: { date: '2026-11-18', phrases: ['早忘了的词'] } }, 3, '2026-12-07');
+  assert.equal(d.length, 3, '挑的词都不在库里才回落轮换');
 });
 
 test('markUsed：真用上的说法记一笔，没用上的不动', () => {

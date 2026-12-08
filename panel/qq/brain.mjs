@@ -24,6 +24,7 @@ import * as meme from './meme.mjs'; // 号主教过的黑话：注入聊天，�
 import * as fav from '../fav.mjs';
 import * as friends from '../friends.mjs';
 import { tuning } from './tuning.mjs';
+import { stickerSlot } from './sticker-quota.mjs'; // 表情包频率硬闸：跟模型无关的出口限流（Gemini 不听 prompt 软约定）
 import {
   ROOT, readConfig, readReview, readTasks, addTask, updateTask, readState, readPause, setPause, clearPause,
   localDate, logAction,
@@ -34,6 +35,7 @@ import { toolDefs, runTool, stickerB64, voiceB64, PUBLIC_TOOLS, hasSticker, self
 import { contextText } from './context.mjs'; // C7：上下文拼装拆到独立模块，这里转出口保持外部调用不变
 // 拆分（2026-11-13）后的外部消费面不变：qq/index 和测试还从 brain 拿这些，转出口兜住
 export { toolDefs, runTool, stickerB64, voiceB64, songB64, songList, songNames, selfiePool, cleanMemeQuery, hasSticker } from './tools.mjs';
+export { stickerSlot, resetStickerQuota, setStickerQuota } from './sticker-quota.mjs'; // 频率硬闸（测试用 reset/开关）
 export { contextText } from './context.mjs';
 
 // 好感打分规则正文在 prompts.mjs；这个是「没缀 [FAV] 标记」日志的限频时间戳（10 分钟一笔）
@@ -536,6 +538,22 @@ export function stickerEcho(text) {
       rest = lines.filter((_, j) => j !== i).join('\n').replace(/\n{2,}/g, '\n').trim();
     }
   }
+  // 行首缀名：模型把表情名当动作前缀写在正文最前面，还紧贴着正文（2026-12-08 线上群实测：
+  // 「pout_傲娇你们这图是批发来的吧…」）。上面三种形态都不认，裸名就跟着正文发出去了。
+  // 表情名是 en_zh 格式、中文长短不定——从长到短试，只认池里真实存在的名字，不误伤正常聊天。
+  if (!name) {
+    const head = s.match(/^([A-Za-z][A-Za-z0-9]*_[\u4e00-\u9fa5]+)/);
+    if (head) {
+      for (let i = head[1].length; i > 0; i--) {
+        const cand = head[1].slice(0, i);
+        if (hasSticker(cand) && !selfiePool().includes(cand)) {
+          name = cand;
+          rest = s.slice(i).trim();
+          break;
+        }
+      }
+    }
+  }
   if (!name || !hasSticker(name) || selfiePool().includes(name)) return null;
   return { name, text: rest };
 }
@@ -591,7 +609,7 @@ export async function reply(text, { model, fids = [], qq, peer = 'owner', name =
   const batchHint = Number(batchSize) > 1 ? '\n\n（这几条是连着发来的，一起回这一段就好，别一条一条分开答、也别每句都垫个「嗯/好」）' : '';
   // 过闸进来的梗图再推一把：她自己的裁决放行的不是背景音，别被「默认潜水」压没了（纯文字批次不打扰）
   const memeHint = free && /\[图片[：:][^\]]*(意思是|情绪[是：]|表情包|梗图)/.test(text)
-    ? '\n\n（这张梗图过了你自己的裁决才到你眼前的，不是背景音：先调 search_meme 把图上那个词过一遍梗百科——认识的也查，接得住就接一句或回一张表情包，直接接意思）' : '';
+    ? '\n\n（这张梗图过了你自己的裁决才到你眼前的，不是背景音：先调 search_meme 把图上那个词过一遍梗百科——认识的也查，接得住就直接用一句话接住意思）' : '';
   // 她自己攒的说话素材：B站学的说法 + 号主教过的黑话。跟人设一起放在逐字不变的前缀里（缓存友好），
   // 词为空时两段都返回空串、前缀不变；有词也只是偶尔用一次，不逼她句句塞梗
   const lingoBits = [lingo.lingoText(), socialexp.expText(), meme.memeText()].filter(Boolean).map((s) => `\n\n${s}`).join('');
@@ -608,13 +626,13 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
     ...history(convo),
     { role: 'system', content: await contextText(text, qq, peer) },
     { role: 'user', content: free
-      ? `（这是群里大家自己聊的，没人 @ 你，你在旁边看到的${faBits.length ? `；${faBits.join('，')}` : ''}）\n${text}${hint ? `\n\n${hint}` : ''}${batchHint}${memeHint}\n\n想搭腔就写那句（像随手插一句话，短），要接就接这批里最新的话——你之前沉默跳过的话茬已经翻篇了，别回头补答，那样像半天前的事突然接上，很怪。回的时候认清是谁说的：回的不是最后说话的那个人，就在最前面缀 [TO:名字]，程序会自动 @ 他。插嘴的节奏：一两句就收，说过的话别追着补，别人暂时没接你的茬也别往心里去；话题聊得起来就搭，冷场的闲话也不用硬找话说${fa?.saidLast ? '。你上一句刚说完还没人接，照常往下聊就行，想接就接（有人冲你来就应一声，轻轻的，别接火）' : ''}。真没话接就只输出 SKIP——只写这个词本身，不要把你「为什么不说、刚才接的是什么、翻篇了没」的想法写出来，那些是心里想的，不是要说的话。\n\n（真开口了：情绪想让动作被看见就用 send_sticker 发一张，并按「好感打分」的规矩照实缀上该缀的标记——有没有感触、几分，照真实感受来，平平无奇就不缀。）`
+      ? `（这是群里大家自己聊的，没人 @ 你，你在旁边看到的${faBits.length ? `；${faBits.join('，')}` : ''}）\n${text}${hint ? `\n\n${hint}` : ''}${batchHint}${memeHint}\n\n想搭腔就写那句（像随手插一句话，短），要接就接这批里最新的话——你之前沉默跳过的话茬已经翻篇了，别回头补答，那样像半天前的事突然接上，很怪。回的时候认清是谁说的：回的不是最后说话的那个人，就在最前面缀 [TO:名字]，程序会自动 @ 他。插嘴的节奏：一两句就收，说过的话别追着补，别人暂时没接你的茬也别往心里去；话题聊得起来就搭，冷场的闲话也不用硬找话说${fa?.saidLast ? '。你上一句刚说完还没人接，照常往下聊就行，想接就接（有人冲你来就应一声，轻轻的，别接火）' : ''}。真没话接就只输出 SKIP——只写这个词本身，不要把你「为什么不说、刚才接的是什么、翻篇了没」的想法写出来，那些是心里想的，不是要说的话。\n\n（真开口了：想发表情包按上面说的频率用 send_sticker，别句句都发；并按「好感打分」的规矩照实缀上该缀的标记——有没有感触、几分，照真实感受来，平平无奇就不缀。）`
       : text + (hint ? `\n\n${hint}` : '') + batchHint +
         // 【核心修改点 B】：如果用户提到了时间词，强行给模型打个手电筒，逼它去前面的长上下文中找。
         (/中午|刚才|昨天|上午|下午|之前|上次|上周|前天/.test(text) ? '\n\n（注意：他提到了具体时间。先仔细翻上文历史里对应时间段的内容；上文没有（可能被挤出上下文窗口了）就调 recall_time 按这个时间段捞原文。还翻不到，就用你软乎乎的方式撒娇混过去或装傻，别生硬地说“我不记得”。）' : '') +
         // 好感打分/发表情包的规矩住在系统提示词中段，v4pro 对中段约定不执行（2026-11-10 群测
         // 零 [FAV] 零自发表情，末尾提醒一加 [FAV] 立刻恢复）：末尾轻提「照规矩办」，不重抄规则本身，防复读
-        '\n\n（情绪想让动作被看见就用 send_sticker 发一张，别只在文字里比划；回完这句按「好感打分」的规矩照实把该缀的标记缀在句尾——有没有感触、几分，都照真实感受来，平平无奇就不缀。）'
+        '\n\n（想发表情包按上面说的频率用 send_sticker，别句句都发；回完这句按「好感打分」的规矩照实把该缀的标记缀在句尾——有没有感触、几分，都照真实感受来，平平无奇就不缀。）'
     },
   ];
   // speakerQq=发言者 QQ：群友说「私聊发给我」时跨会话发送要发回他自己；号主私聊这条是 owner QQ，不用
@@ -659,6 +677,7 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
       r2 = await llm.chatRawWithFallback(msgs, { tools, maxTokens: 600, temperature: 0.4, tag: 'qq', essential: true, ...chat });
     }
     if (r2.content) { out.text = tidyReply(r2.content); out.favRaw = r2.content; }
+    if (out.sticker) out.stickerForced = true; // 号主明说「来个表情/来一张」，豁免频率硬闸
   }
   // 自由插嘴她可以选择不吭声：SKIP（或者干脆没话说）就不发了，也不记好感
   // 吞的是「独立 SKIP 决策词」：模型偶尔会把「…这会儿没什么新的，SKIP。」这种思考连着 SKIP 一起吐出来，
@@ -709,13 +728,27 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
     } catch (e) { console.error('[bagu] 重roll没跑成，照发原回复：', e.message); }
   }
   // 兜底：模型把表情包标记复读成文本——整条光是名字，或正文末尾缀了张图（「揍谁呀… surr_投降」），
-  // 都转成真图、正文照常留着发，别让用户看到文件名。已经有 sticker / voice 的不重复转。
+  // 都转成真图、正文照常留着发，别让用户看到文件名。
+  // 线上实测（2026-12-04 群）：模型「正文末尾缀名 + 又调了一次 send_sticker」时，out.sticker 已有值，
+  // 原来的 !out.sticker 门槛把整个兜底挡掉，裸名就跟着正文发出去了（用户看到「…暴击了 meng_呆萌」+ 一张图）。
+  // 所以：没有图/语音时把裸名转成真图；已经有图/语音时只把正文里的裸名剥掉，绝不重复发第二张。
   // 自拍名不转：send_selfie 的随机挑选 + 「自拍只给号主」的闸不能绕。
-  if (out.text && !out.sticker && !out.voice) {
+  if (out.text) {
     const echo = stickerEcho(out.text);
-    if (echo) { out.sticker = echo.name; out.text = echo.text; }
+    if (echo) {
+      if (!out.sticker && !out.voice) out.sticker = echo.name;
+      out.text = echo.text;
+    }
   }
-  if (!free && !out.text && !out.sticker && !out.voice) out.text = '嗯？';
+  // 表情包频率硬闸（2026-12-07）：调参那三个数字以前只是 system 里一句软约定，Gemini 不执行
+  // 就条条发图、调参形同虚设。这里在出口真掐：每 N 条回复最多放行 1 张，跟模型无关。
+  // 明确要的图（命令重试的「来个表情/来一张」、send_selfie、跨会话 target）打过 stickerForced，豁免。
+  // 吞图时正文照发——回复本身还是完整的，只是不带图了；正文本来就空（她只想发一张图）时
+  // 也别硬补「嗯？」：频率没到就是这轮不发，deliver 对空回复什么都不发，比冒出一句「嗯？」自然。
+  let swallowed = false;
+  if (out.sticker && !stickerSlot(peer, true, !!out.stickerForced)) { out.sticker = undefined; swallowed = true; }
+  else if (!out.sticker) stickerSlot(peer, false); // 没发图的回复也占一条，免得计数永远攒不够
+  if (!free && !out.text && !out.sticker && !out.voice && !swallowed) out.text = '嗯？';
   // 用了才算会：真把 B站学的说法 / 号主教的黑话 用进回复了就记一笔，喂回睡前的挑词和淘汰
   try { if (out.text) { lingo.markUsed(out.text); meme.markUsedTerms(out.text); } } catch { /* 统计挂了不影响发消息 */ }
   return out;

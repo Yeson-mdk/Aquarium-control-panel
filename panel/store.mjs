@@ -255,7 +255,10 @@ audience: 'owner', // 'owner' = 只跟号主聊；'public' = 好友私聊都聊 
     // 网关留空 = 沿用主模型网关；Key 留空 = 沿用主模型 Key。老配置不用改就能继续跑。
     modelBaseUrl: '',
     model: 'deepseek-chat',
-    modelFallback: '', // 备用聊天模型（A1）：聊天模型报配置类错时切回主模型网关/Key 回话一次；空 = 不降档
+    modelFallback: '', // 备用聊天模型（A1）：聊天模型报错/慢超时时切回主模型网关/Key 回话一次；空 = 不降档
+    reasoningEffort: '', // 思考档位（Gemini 4 Hydrogen 这类推理模型）：low/medium/high/xhigh；空 = 不传这个字段，按模型默认
+    chatRaceMs: 10000, // 聊天模型超过这么久没回就并发打备用（竞速）；0 = 关掉竞速，退回串行降档
+    chatRaceGraceMs: 1500, // 备用先回后，再给主模型这么久的优先窗口；窗口内主回了仍用主（防被备用架空）
     reachOut: true, // 白天隔了很久没听到你说话，她会自己想想要不要找你
     reachOutMax: 2, // 一天最多主动找几次
     silentHours: 4, // 你多久没说话才算「隔了很久」
@@ -343,6 +346,16 @@ export function readSecrets() {
 export function writeSecrets(patch) {
   const next = { ...readJson(FILES.secrets, {}), ...patch };
   writeJson(FILES.secrets, next, 0o600);
+}
+
+/**
+ * 面板表单里的密钥字段：空串/未填 → 返回 null 表示「别动已存的」。
+ * password 框从不回显已存值，用户没重新填就是 null；只有真填了新值才返回去写。
+ * 绝不能拿空串去 writeSecrets——那会把已存的 Key 抹成空串，聊天就掉回主模型 Key 然后降档。
+ */
+export function secretUpdate(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return s || null;
 }
 
 // ─── 运行状态（今日计划、冷却、已看过的视频）──────────────

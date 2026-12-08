@@ -7,8 +7,8 @@
  *  2. 学（learn）：每晚睡前翻一遍，挑出她看得懂、又真在流行的说法（梗、口头禅、新词），记下意思和例句；
  *     已经会的又见到了就算「又碰到一次」。45 天没再碰到的慢慢忘掉，最多记 50 个。
  *  3. 用（lingoText）：挑几个说法端到聊天眼前——睡前反思时她自己挑 3 个「明天想试着用起来的」，
- *     没挑成就按日期轮换（同一天稳定，前缀缓存不受影响）。措辞是主动口吻：这是她自己的口癖，
- *     不是「别人提到才接」的词典。带例句，照着学用法。
+ *     一直优先用到下次睡前重挑（没挑成才按日期轮换，同一天稳定，前缀缓存不受影响）。
+ *     措辞是主动口吻：这是她自己的口癖，不是「别人提到才接」的词典。带例句，照着学用法。
  *     新学会的也写进 DSH 记忆，QQ 里的她也会知道。
  *  4. 用了才算会（markUsed）：回复文本里真用上了就记一笔（used/usedAt），喂回第二天睡前挑词。
  *
@@ -124,11 +124,15 @@ ${l.inbox.map((t) => `- ${llm.fence(t, 80)}`).join('\n')}
   return { fresh, forgot, daily };
 }
 
-/** 睡前挑的「明天想用的」还在保鲜期（≤1 天，昨晚挑的今天全天用）就用她挑的；过期的按日期轮换 */
+/**
+ * 睡前挑的「明天想用的」一直优先，直到下次睡前重挑覆盖（learn 每天会重写 daily）。
+ * 只有挑的词都被忘掉、或压根没挑过，才回落到按日期轮换。
+ * 注意不能拿日期做保鲜期：昨晚挑的词隔天就失效，会让「明天试着用起来」永远落空。
+ */
 export function pickDaily(l, k = 5, today = localDate()) {
   const words = l.words || [];
   if (!words.length) return [];
-  if (l.daily && Array.isArray(l.daily.phrases) && daysSince(l.daily.date, today) <= 1) {
+  if (l.daily && Array.isArray(l.daily.phrases)) {
     const picked = l.daily.phrases
       .map((p) => words.find((w) => w.phrase === String(p).trim()))
       .filter(Boolean)
@@ -163,7 +167,7 @@ function seededShuffle(arr, seed) {
 export function lingoText(k = 5, today = localDate()) {
   const words = pickDaily(readLingo(), k, today);
   if (!words.length) return '';
-  return `你最近在B站学会的说法，已经是你自己的口癖——说话时会自然带出来，吐槽、夸东西、表达无语的时候顺手冒一句，别解释意思、别硬凑，聊几次里冒一次就刚好：${words.map((w) => `「${w.phrase}」= ${w.meaning}${w.example ? `（比如：${w.example}）` : ''}`).join('；')}`;
+  return `你最近在B站学会的说法，已经是你自己的口癖——说话时自然带出来就好，吐槽、夸东西、表达无语的时候顺手就用，别解释意思，想起哪个用哪个：${words.map((w) => `「${w.phrase}」= ${w.meaning}${w.example ? `（比如：${w.example}）` : ''}`).join('；')}`;
 }
 
 /** 用了才算会：她真把学过的说法用进回复了就记一笔（喂回睡前挑词——用得上的优先留，一直用不上的换掉） */

@@ -285,7 +285,7 @@ async function pageOverview(main) {
   renderApCard($('#apCard'), ap);
   renderDay($('#ovDay'));
   renderChart($('#ovChart'), ov.series);
-  const r = await api('/api/actions?limit=6').catch(() => ({ list: [] }));
+  const r = await api('/api/actions?limit=6&fold=1').catch(() => ({ list: [] }));
   $('#ovRecent').innerHTML = r.list.length ? `<ul class="tl compact">${r.list.map((x) => tlItem(x, true)).join('')}</ul>` : '<div class="empty">还没有动作</div>';
 }
 
@@ -513,11 +513,45 @@ async function pageMemory(main) {
   const facts = q.facts || [];
   const friends = fr.list || [];
   S.memTab = S.memTab || 'mine';
+  // 召回归因（只读旁路）：分数拆分和 recall 用的是同一个 scoreParts，不会「面板一套、实际一套」
+  const TRACE_REASON = {
+    key_hit: '钥匙精确命中', vector_hit: '语义相似', relevance: '相关度达标', archived_vector: '档案语义命中', archive_fallback: '档案兜底',
+    kinds: '类型不符', dead: '已被推翻', scope: '不属于这段对话', exclude: '被排除', min_rel: '相关度太低',
+  };
+  const trBar = (label, v, w) => {
+    const n = Number(v) || 0;
+    const fill = Math.max(0, Math.min(1, n));
+    return `<span class="tr-bar" title="${label} ${n.toFixed(2)}（权重 ${w}）"><i style="--fill:${fill.toFixed(2)}"></i><em>${label} ${n.toFixed(2)}</em></span>`;
+  };
+  const traceHtml = (tr, title) => {
+    if (!tr) return '<div class="empty">没有召回记录</div>';
+    const c = tr.counts || {};
+    const blockedAll = (tr.candidates || []).filter((x) => x.decision === 'filtered');
+    const reasons = Object.entries(c.filtered || {}).sort((a, b) => b[1] - a[1])
+      .map(([r, n]) => `<span class="chip mini">${esc(TRACE_REASON[r] || r)} ${n}</span>`).join('');
+    const selected = (tr.selected || []).map((x) => {
+      const s = x.score;
+      const detail = s
+        ? `<span class="tr-score">${Number(s.total || 0).toFixed(2)} 分</span><span class="tr-bars">${trBar('新', s.recency, 1)}${trBar('重', Number(s.imp || 0) / 5, 1)}${trBar('关', s.rel, 2)}${Number(s.disc) !== 1 ? `<span class="tr-tag">想法 ×${esc(s.disc)}</span>` : ''}</span>`
+        : '<span class="tr-tag tr-tag-muted">档案兜底</span>';
+      return `<li class="mem-entry"><span class="mem-entry-ico">✓</span><div class="mem-entry-body"><div class="mem-entry-text">${esc(x.text)}</div>${detail}</div></li>`;
+    }).join('');
+    const blocked = blockedAll.slice(0, 12).map((x) =>
+      `<li class="mem-entry mem-entry-muted"><span class="mem-entry-ico">×</span><div class="mem-entry-body"><div class="mem-entry-text">${esc(x.text)}</div><div class="mem-meta"><span class="tr-tag tr-tag-muted">${esc(TRACE_REASON[x.reason] || x.reason)}</span>${x.reason === 'scope' && x.keys?.length ? ` ${esc(x.keys.join('、'))}` : ''}</div></div></li>`).join('');
+    return `<section class="tr-sec">
+      <div class="tr-head"><div><h3>${esc(title)}</h3><div class="tr-sub">${esc(String(tr.at || '').slice(5, 19).replace('T', ' '))} · 扫了 ${c.scanned || 0} 条 · 选中 ${c.selected || 0} 条 · 挡下 ${blockedAll.length} 条</div></div>
+        <div class="tr-chips"><span class="chip">${tr.semMode ? '关键词 + 语义' : '纯关键词'}</span>${reasons}</div></div>
+      <div class="tr-query">当时的查询：<span class="chip">${esc(tr.query)}</span></div>
+      <div class="tr-label">✓ 被想起来了</div>
+      ${selected ? `<ul class="mem-list tr-list">${selected}</ul>` : '<div class="empty">这一轮什么都没想起来</div>'}
+      ${blockedAll.length ? `<details class="tr-blocked"><summary>× 被挡下 ${blockedAll.length} 条，点开看为什么</summary><ul class="mem-list tr-list">${blocked}</ul>${blockedAll.length > 12 ? '<div class="mem-hint">只列前 12 条</div>' : ''}</details>` : ''}
+    </section>`;
+  };
   main.innerHTML = head('记忆', intro) +
-    `<div class="seg mem-topseg" id="memSeg"><button data-v="mine" class="${S.memTab === 'mine' ? 'on' : ''}">她自己的（${mem.total || 0}）</button><button data-v="owner" class="${S.memTab === 'owner' ? 'on' : ''}">关于你的事（${facts.length}）</button><button data-v="friends" class="${S.memTab === 'friends' ? 'on' : ''}">朋友们（${friends.length}）</button></div>
+    `<div class="seg mem-topseg" id="memSeg"><button data-v="mine" class="${S.memTab === 'mine' ? 'on' : ''}">她自己的（${mem.total || 0}）</button><button data-v="owner" class="${S.memTab === 'owner' ? 'on' : ''}">关于你的事（${facts.length}）</button><button data-v="friends" class="${S.memTab === 'friends' ? 'on' : ''}">朋友们（${friends.length}）</button><button data-v="trace" class="${S.memTab === 'trace' ? 'on' : ''}">召回归因</button></div>
      <section class="card memCard" id="memCard"></section>`;
   const FACT_SRC = { nightly: '每晚整理记的', chat: '聊天时记的', dsh: '从 DSH 带来的' };
-  const renderTab = () => {
+  const renderTab = async () => {
     const card = $('#memCard', main);
     if (S.memTab === 'owner') {
       card.innerHTML = `<div class="mem-card-h"><h2>她记得的关于你的事</h2><span class="mem-hint">聊天时和每晚整理记的；删了她就忘了</span></div>
@@ -551,6 +585,22 @@ async function pageMemory(main) {
         });
       }));
       $$('.friend-del', card).forEach((b) => (b.onclick = () => deleteFriendFlow(b.dataset.qq, () => pageMemory(main))));
+    } else if (S.memTab === 'trace') {
+      card.innerHTML = `<div class="mem-card-h"><h2>召回归因</h2><span class="mem-hint">只读旁路：看她最近一轮真实聊天召回时，哪些记忆被选中、哪些被挡下。分数 = 新近度×1 + 重要性×1 + 相关度×2，想法再乘折扣。</span></div>
+        <div class="tr-form"><input id="traceQ" placeholder="写一句话试跑召回"><input id="traceScope" placeholder="可选：g:群号 / p:QQ / owner，逗号分隔"><button class="btn sm primary" id="traceRun">试跑</button></div>
+        <div class="tr-note">试跑只读：不改「上次想起」，也不动她的记忆。填对话钥匙可以测会不会串场，留空就是不限。</div>
+        <div id="traceOut"><div class="empty">加载中…</div></div>`;
+      const r = await api('/api/memory/trace').catch(() => ({ recent: [] }));
+      if (S.page !== 'memory' || !$('#traceOut', card)) return;
+      const live = [...(r.recent || [])].reverse().find((t) => t.source === 'live');
+      $('#traceOut', card).innerHTML = (live ? traceHtml(live, '最近一轮真实聊天召回') : '<div class="empty">还没有真实聊天召回记录，去 QQ 里跟她说句话就有了</div>') + '<div id="traceProbe"></div>';
+      $('#traceRun', card).onclick = (e) => busy(e.target, async () => {
+        const q = $('#traceQ', card).value.trim();
+        if (!q) { toast('先写一句话'); return; }
+        const scope = $('#traceScope', card).value.split(/[,，\s]+/).filter(Boolean);
+        const res = await api('/api/memory/trace/probe', { q, scope, k: 5 });
+        $('#traceProbe', card).innerHTML = traceHtml(res.trace, '这次试跑（只读）');
+      });
     } else {
       card.innerHTML = `<div class="mem-card-h"><h2>她自己的</h2><span class="mem-hint">日子 = 经历 · 想法 = 洞察与内心 · 印象·日结 = 压缩层 · 档案 = 淡忘的原文</span></div>
         <div id="memPageList"></div>`;
@@ -731,6 +781,20 @@ function renderChart(el, series) {
 
 // ─── 活动记录 ──────────────────────────────────────────────
 function tlItem(a, compact) {
+  const g = a.__fb;
+  if (g && g.count > 1) {
+    const range = `${hm(g.firstTs)}–${hm(g.lastTs)}`;
+    const why = [g.primary, g.reason, g.fallback ? `→ ${g.fallback}` : ''].filter(Boolean).join(' ');
+    const items = g.items.map((x) => `<div class="small muted" style="padding:2px 0"><span class="num">${hm(x.ts)}</span> ${esc((x.detail || '').slice(0, 120))}</div>`).join('');
+    return `<li class="bad">
+      <div class="time num">${range}</div>
+      <div class="ico llm">•</div>
+      <div class="body"><div class="x">${g.count} 次降档 · ${esc(why.slice(0, compact ? 44 : 140))}</div>
+        ${compact ? '' : `<details><summary class="small muted" style="cursor:pointer">展开 ${g.count} 条明细</summary><div style="margin-top:6px">${items}</div></details>`}
+        <div class="m"><span class="chip blue">自动</span><span>降档</span></div>
+      </div>
+    </li>`;
+  }
   const [ico, name] = KIND[a.kind] || ['•', a.kind];
   const src = SOURCE[a.source || 'panel'] || ['?', ''];
   const vid = /^BV/i.test(a.target || '') ? a.target : '';
@@ -764,7 +828,7 @@ async function pageActivity(main) {
     </div>`;
   $('#kindSel').value = F.kind;
   const load = async () => {
-    const qs = new URLSearchParams({ limit: 400, ...Object.fromEntries(Object.entries(F).filter(([, v]) => v)) });
+    const qs = new URLSearchParams({ limit: 400, fold: 1, ...Object.fromEntries(Object.entries(F).filter(([, v]) => v)) });
     try {
       const r = await api('/api/actions?' + qs);
       $('#actTotal').textContent = `共 ${r.total} 条`;
@@ -1229,13 +1293,13 @@ async function pageAutopilot(main) {
         <h3>模型（可选）${llmNote}</h3>
         <p>任意 OpenAI 兼容接口，默认 DeepSeek 官方。Key 只存在本机 <code>panel/data/secrets.json</code>，不会进 git、也不会传回页面。</p>
         <div class="cfg-box">
-          <div class="sub-h">聊天模型（后台草稿、打分、日记都用它）</div>
+          <div class="sub-h">主模型（后台草稿、打分、日记都用它）</div>
           <div class="cfg-grid">
             <div><label class="f">接口地址</label><input data-path="llm.baseUrl" value="${esc(c.llm.baseUrl)}"></div>
             <div><label class="f">模型名</label><input data-path="llm.model" list="modelList" value="${esc(c.llm.model)}" autocomplete="off"><datalist id="modelList"></datalist><div class="hint">DeepSeek 官方填 deepseek-chat；本地网关一般是「提供方/模型」</div></div>
             <div><label class="f">API Key</label><input type="password" id="llmKey" placeholder="${ap.hasKey ? '已保存（留空不改）' : 'sk-…'}" autocomplete="new-password"></div>
           </div>
-          <div class="row"><button class="btn sm" id="llmModels">列出可用模型</button><button class="btn sm" id="llmTest">测试聊天模型</button><span class="small muted" id="llmMsg"></span></div>
+          <div class="row"><button class="btn sm" id="llmModels">列出可用模型</button><button class="btn sm" id="llmTest">测试主模型</button><span class="small muted" id="llmMsg"></span></div>
         </div>
         <div class="cfg-box">
           <div class="sub-h">向量模型（记忆语义检索，选填）</div>
@@ -1283,9 +1347,13 @@ async function pageAutopilot(main) {
         <div class="cfg-grid qq-grid">
           <div><label class="f">网关地址</label><input data-path="qq.modelBaseUrl" value="${esc(c.qq.modelBaseUrl || '')}" placeholder="https://api.deepseek.com" autocomplete="off"><div class="hint">OpenAI 兼容地址，填到 <code>/v1</code> 结尾；留空 = 跟主模型网关（主模型默认 DeepSeek 官方）。</div></div>
           <div><label class="f">聊天模型</label><input data-path="qq.model" value="${esc(c.qq.model || '')}" placeholder="deepseek-chat" autocomplete="off"><div class="hint">只管她开口回话；后台草稿、打分、日记仍用主模型。</div></div>
-          <div><label class="f">聊天模型 API Key</label><input type="password" id="qqModelKey" placeholder="${ap.hasChatKey ? '已保存（清空则复用主模型 Key）' : '留空 = 复用主模型 Key'}" autocomplete="new-password"><div class="hint">填了就只给聊天用；只存本机，不回传页面。</div></div>
-          <div><label class="f">备用聊天模型</label><input data-path="qq.modelFallback" value="${esc(c.qq.modelFallback || '')}" placeholder="留空 = 不降档" autocomplete="off"><div class="hint">聊天模型报配置错时，切回主模型网关和 Key 用这个名字回话一次。</div></div>
+          <div><label class="f">聊天模型 API Key</label><input type="password" id="qqModelKey" placeholder="${ap.hasChatKey ? '已保存（留空不改）' : '留空 = 复用主模型 Key'}" autocomplete="new-password"><div class="hint">填了就只给聊天用；留空不改，只存本机不回传。要清掉回退主模型 Key，去 secrets.json 删 qqModelApiKey 这一项。</div></div>
+          <div><label class="f">备用聊天模型</label><input data-path="qq.modelFallback" value="${esc(c.qq.modelFallback || '')}" placeholder="留空 = 不降档" autocomplete="off"><div class="hint">聊天模型报错、空回包，或慢到超过竞速阈值时，切回主模型网关和 Key 用这个名字回话一次。走主模型的 Key。</div></div>
+          <div><label class="f">思考档位</label><input data-path="qq.reasoningEffort" value="${esc(c.qq.reasoningEffort || '')}" placeholder="low / medium / high / xhigh，留空 = 默认" autocomplete="off"><div class="hint">只给推理模型用（如 Gemini 4 Hydrogen）。填 low 能明显少思考、回话更快；留空就不传这个字段，DeepSeek 等不用填。</div></div>
+          <div><label class="f">慢响应竞速（毫秒）</label><input type="number" data-path="qq.chatRaceMs" value="${c.qq.chatRaceMs ?? 10000}" min="0" max="60000" step="1000"><div class="hint">主模型超过这么久没回，就并发打备用模型抢答；0 = 关掉竞速。默认 10000（实测 Gemini 有 16% 调用超过 15 秒，这条只救真卡住的）。</div></div>
+          <div><label class="f">主模型优先窗口（毫秒）</label><input type="number" data-path="qq.chatRaceGraceMs" value="${c.qq.chatRaceGraceMs ?? 1500}" min="0" max="10000" step="500"><div class="hint">备用先回后，再给主模型这么久追赶；窗口内她回了仍用她，避免总是 DeepSeek 抢答。0 = 备用先回就用。</div></div>
         </div>
+        <div class="row" style="margin-top:6px"><button class="btn sm" id="chatModelTest" title="按她回话的真实链路打一条短句，看实际是哪一个模型在回话">测试回话模型</button><span class="small muted" id="chatModelMsg"></span></div>
         <div class="hint" style="margin-top:8px">打分权重、限流、防抖这些手感参数在「<a href="#/tuning">手感调参</a>」页调，改完即存即生效。</div>
         <div class="sub-h">主动来找你</div>
         <div class="cfg-grid qq-grid">
@@ -1429,7 +1497,10 @@ async function pageAutopilot(main) {
     if (body.vip) delete body.vip.users; // 名单走单独的接口，别被这个页面里的旧名单覆盖
     const k = $('#llmKey').value.trim();
     if (k) body.llmApiKey = k;
-    body.qqModelApiKey = $('#qqModelKey')?.value.trim() || '';
+    // 聊天 Key：留空不改（password 框从不回显已存值，空框 ≠ 想清空）。
+    // 之前这里无条件发 ''，导致保存/测试后把已存的 Key 覆盖成空串，聊天气就走回主模型 Key 然后降档。
+    const chatKey = $('#qqModelKey')?.value.trim();
+    if (chatKey) body.qqModelApiKey = chatKey;
     for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey', 'worldxToken']) {
       const v = $('#' + id)?.value.trim();
       if (v) body[id] = v;
@@ -1443,8 +1514,19 @@ async function pageAutopilot(main) {
   $('#llmTest').onclick = (e) => busy(e.target, async () => {
     await save();
     const r = await api('/api/autopilot/llm-test', {});
-    $('#llmMsg').textContent = '✓ 聊天模型连上了，回复：' + r.reply;
-    toast('聊天模型连上了');
+    $('#llmMsg').textContent = '✓ 主模型连上了，回复：' + r.reply;
+    toast('主模型连上了');
+  });
+  // 回话模型：测的就是上面「聊天模型（独立网关/Key）」框里现在填的，按她回话的真实链路打一条。
+  // 回显「实际服务她的模型」，配了备用又降档时也能一眼看出来到底换没换。
+  $('#chatModelTest').onclick = (e) => busy(e.target, async () => {
+    await save();
+    $('#chatModelMsg').textContent = '正在按回话链路测试…';
+    const r = await api('/api/qq/chat-model-test', {});
+    const fell = r.servedBy !== r.model ? `（已降档到备用 ${r.servedBy}）` : '';
+    const why = r.fallbackReason ? ` · 降级原因：${r.fallbackReason}` : '';
+    $('#chatModelMsg').textContent = `✓ 实际回话：${r.servedBy}${fell}${why} · ${r.servedUrl} · 回复：${r.reply}`;
+    toast(r.fallbackReason ? '回话模型降档了，看原因' : '回话模型连上了');
   });
   // 向量连通：先保存（测的是刚填的向量模型名），再真打一条 embedding。
   // 未配 / 接口挂了时后端返回 ok:false + 人话原因，这里照原样显示，别吞掉。
@@ -2562,7 +2644,7 @@ async function pageStickers(main) {
     <div class="grid g-3">
       <div class="card span-2">
         <div class="card-h"><h2>全部表情（<span id="stkCount">…</span> 张）</h2><span class="small muted">改完点「存备注」才生效；备注写宽点的情绪/场合（「开心、来劲的时候」），别写成「只有被问到X才发」——太窄的备注她日常轮不上这张</span></div>
-        <div id="stkGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px"><span class="muted">加载中…</span></div>
+        <div id="stkGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px"><span class="muted">加载中…</span></div>
       </div>
       <div class="card">
         <div class="card-h"><h2>传新的</h2><span class="small muted">名字用 英文_中文，比如 proud_骄傲</span></div>

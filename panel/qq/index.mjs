@@ -481,6 +481,17 @@ export function voiceDupsText(text, voiceText) {
   if (!a || !b) return false;
   return a.includes(b) || b.includes(a) || owner.overlap(a, b) > 0.8;
 }
+/** 剥掉正文里的 [TO:名字] / [T0:名字] 标记，返回 { body, name }。
+ *  线上实测（2026-12-04 群）：模型把标记缀在句尾（「…睡觉了[TO:尾鳥綻]」）时，
+ *  原来只认行首的 ^\[T[O0]:...\] 没剥掉，标记原样发进了群。改成任意位置都认：
+ *  标记连同后面紧跟的空格一起吃（行首的写法也照旧），名字取第一个。 */
+function extractTo(text) {
+  const s = String(text || '');
+  const m = s.match(/\[T[O0]:([^\]]+)\]/);
+  if (!m) return { body: s, name: '' };
+  return { body: s.replace(/\[T[O0]:[^\]]+\][ \t]*/g, '').trim(), name: m[1].trim() };
+}
+
 /** [TO:名字] 找群里这个人：先精确对名片，再模糊（小名/变体对得上就算），找不到返回空 */
 function findGroupMember(peer, name) {
   const want = String(name || '').trim();
@@ -509,16 +520,14 @@ export async function singThenSay(task, say, deps = {}) {
 }
 
 async function deliver(out, peer = 'owner') {
-  // 她要指明回谁（回的不是刚说话的人）时会在开头缀 [TO:名字]：剥掉标记、换成真的 @ 段跟第一条一起发，
-  // 句子本身不用喊名字。私聊里标了就只剥掉；群里名字对不上人就当没标，裸发。
+  // 她要指明回谁（回的不是刚说话的人）时缀 [TO:名字]：剥掉标记、换成真的 @ 段跟第一条一起发，
+  // 句子本身不用喊名字。标记一般在开头，也认句中/句尾（线上出过缀在句尾没被转、原样发出）。
+  // 私聊里标了就只剥掉；群里名字对不上人就当没标，裸发。
   // 模型偶尔把 O 写成 0（字形混淆，线上出过 [T0:...]）——T[O0] 两种都认，标记才剥得掉
   let at = '';
-  let text = out.text;
-  const to = String(text || '').match(/^\s*\[T[O0]:([^\]]+)\]\s*/);
-  if (to) {
-    text = String(text).slice(to[0].length);
-    if (peer.startsWith('g:')) at = findGroupMember(peer, to[1]) || '';
-  }
+  const parsed = extractTo(out.text);
+  let text = parsed.body;
+  if (parsed.name && peer.startsWith('g:')) at = findGroupMember(peer, parsed.name) || '';
   const t = out.voice && voiceDupsText(text, out.voice.text) ? '' : text;
   // 点歌时那句「唱啦」必须排在音频后面：交给 singThenSay 在歌真正发出去后再发，
   // 这里先别发文字——不然群里先看到话、几十秒后才听到歌，像说了空话（2026-11-18）。
@@ -623,12 +632,9 @@ export async function sendText(text, kind, peer = 'owner', atQq = '') {
   // 免得标记原样发出去；deliver() 那份转换管不到这条路。T[O0]：模型偶发把 O 写成 0，同样要剥
   // atQq：调用方已经知道要 @ 谁时（比如群里问的号主，查完 @ 回他）直接传 QQ 号，不走名字反查
   let at = atQq && peer.startsWith('g:') ? String(atQq) : '';
-  let body = String(text || '');
-  const to = body.match(/^\s*\[T[O0]:([^\]]+)\]\s*/);
-  if (to) {
-    body = body.slice(to[0].length);
-    if (peer.startsWith('g:') && !at) at = findGroupMember(peer, to[1]) || '';
-  }
+  const parsed = extractTo(text);
+  let body = parsed.body;
+  if (parsed.name && peer.startsWith('g:') && !at) at = findGroupMember(peer, parsed.name) || '';
   if (!body.trim()) return; // 空内容发出去 QQ 会显示「该消息类型暂不支持查看」，干脆不发
   await chainSend(peer, async () => {
     const t = peerTarget(peer);

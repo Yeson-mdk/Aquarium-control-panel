@@ -34,6 +34,21 @@ const HALF_LIFE_DAYS = 7;
 const W = { recency: 1, importance: 1, relevance: 2 };
 const MIN_REL = 0.12; // 二字片段重合低于这个、又没有关键词命中，就当不相关
 
+// ── 召回归因（面板用的旁路诊断） ────────────────────────────
+// 只留最近 12 次 recall 的候选去留，不写盘、不进 logAction：热路径多塞一次日志就是刷屏
+// （满库代谢刷屏那个坑刚填过）。recall / recallText / contextText 的返回值和打分一个字不动，
+// 面板读的只是这份旁路快照——即使诊断代码全删了，她的行为也完全一致。
+const TRACE_CAP = 12;
+let recentTraces = [];
+export function recallTraces() { return recentTraces.slice(); }
+function traceCand(e, decision, reason, extra = {}) {
+  return {
+    id: e.id, kind: e.kind, imp: e.imp,
+    text: String(e.text || '').slice(0, 60),
+    decision, reason, ...extra,
+  };
+}
+
 // 每次都从文件读：面板进程和 QQ 里跑的 recall.mjs 会同时碰它，别各拿一份缓存互相覆盖
 function load() {
   try {
@@ -66,8 +81,13 @@ function save(all) {
     const keep = new Set([...all].sort((a, b) => strength(b, now) - strength(a, now)).slice(0, MAX));
     const dropped = all.filter((e) => !keep.has(e));
     all = all.filter((e) => keep.has(e));
-    if (dropped.length) {
-      try { logAction({ kind: 'autopilot', source: 'auto', detail: `🧠 记忆本子塞满了（${all.length + dropped.length} 条上限 ${MAX}），挤掉 ${dropped.length} 条最淡的：${dropped.map((e) => String(e.text || '').slice(0, 12)).join('、')}` }); } catch { /* 日志不挡正事 */ }
+    // 群背景是高频低价值记忆（imp 1~2，perceive 里本来就不进活动记录免得刷屏）：
+    // 满库后每来一条群聊就挤掉一条旧群背景，逐条写日志只会刷屏——这类静默代谢。
+    // 其余（刷视频 / 对话 / 日结 / 洞察 / 大事）被挤掉仍记，那才是真该知道的。
+    const notable = dropped.filter((e) => e.kind !== 'background');
+    if (notable.length) {
+      const quiet = dropped.length - notable.length;
+      try { logAction({ kind: 'autopilot', source: 'auto', detail: `🧠 记忆本子塞满了（${all.length + dropped.length} 条上限 ${MAX}），挤掉 ${notable.length} 条最淡的：${notable.map((e) => String(e.text || '').slice(0, 12)).join('、')}${quiet ? `（另有 ${quiet} 条群背景静默代谢）` : ''}` }); } catch { /* 日志不挡正事 */ }
     }
   }
   const tmp = FILE + '.tmp';
@@ -169,15 +189,22 @@ function overlap(a, b) {
   return n / Math.sqrt(a.size * b.size);
 }
 
-/** 一条候选的 S 得分（recency + imp + relevance，self 洞察再打折）——主路和向量补路共用，口径一致 */
-function scoreOf(e, rel, now, t) {
+/** 一条候选的 S 得分拆分（recency + imp + relevance，self 洞察再打折）——主路和向量补路共用，口径一致。
+ *  分数只在这里算一份：诊断面板读同一份 parts，不会出现「面板显示的和我实际用的不是一回事」。 */
+function scoreParts(e, rel, now, t) {
   const age = (now - Date.parse(e.seen || e.ts)) / 86400_000;
   const recency = 0.5 ** (Math.max(0, age) / HALF_LIFE_DAYS);
   // 2.4 洞察（self）是猜想不是观测：整体打分乘折扣（tuning.memory.selfDiscount 可调），
   // 不然一条高 imp 的假洞察会以同等权重污染聊天、反思、以后的所有行为
   const disc = e.kind === 'self' ? t.memory.selfDiscount : 1;
-  return (W.recency * recency + W.importance * (e.imp / 5) + W.relevance * rel) * disc;
+  const r = W.recency * recency, i = W.importance * (e.imp / 5), v = W.relevance * rel;
+  return {
+    recency: +recency.toFixed(3), imp: e.imp, rel: +rel.toFixed(3), disc,
+    parts: { recency: +r.toFixed(3), importance: +i.toFixed(3), relevance: +v.toFixed(3) },
+    total: (r + i + v) * disc,
+  };
 }
+function scoreOf(e, rel, now, t) { return scoreParts(e, rel, now, t).total; }
 
 /**
  * 想起最相关的几条。query 是眼下在想的事（标题、对方说的话……），keys 是能精确命中的线索。
@@ -193,7 +220,7 @@ export function recall(query, opts = {}) {
   return withLock(() => recallLocked(query, opts));
 }
 
-function recallLocked(query, { keys = [], k = 3, kinds, scope, exclude = [], touch = true, now = Date.now(), queryVec } = {}) {
+function recallLocked(query, { keys = [], k = 3, kinds, scope, exclude = [], touch = true, now = Date.now(), queryVec, probe = false } = {}) {
   const q = grams(query);
   // 短查询（「猫」「土星 UP主」）切不出几个二字片段，按词直接找
   const words = String(query || '').split(/[\s,，、。！？!?;；]+/).filter((w) => w && w.length <= 6);
@@ -205,6 +232,14 @@ function recallLocked(query, { keys = [], k = 3, kinds, scope, exclude = [], tou
   const semMode = Array.isArray(queryVec) && queryVec.length > 0;
   const kwW = Number.isFinite(t.memory.kwW) ? t.memory.kwW : 0.4;
   const vecW = Number.isFinite(t.memory.vecW) ? t.memory.vecW : 0.6;
+
+  // 旁路诊断（面板「召回归因」用）：分数和打分共用 scoreParts，不参与排序，也不写盘。
+  // live = 真实聊天轮次，probe = 面板手动试跑；recall-check 的 touch:false 也记成 live，前端分开标注。
+  const trace = {
+    at: nowIso(), source: probe ? 'probe' : 'live', query: String(query || ''), k,
+    scope: scopeSet ? [...scopeSet] : null, kinds: kinds ? [...kinds] : null,
+    semMode, kwW, vecW, touch, candidates: [], selected: [],
+  };
 
   // 语义路（只在有 queryVec 时跑）：从档案库拿全量语义候选，建 id→余弦；
   // 被遗忘的旧事（不在 json 活记忆里）单独留着，稍后和主路一起排序。
@@ -220,10 +255,10 @@ function recallLocked(query, { keys = [], k = 3, kinds, scope, exclude = [], tou
 
   const scored = [];
   for (const e of all) {
-    if (kinds && !kinds.includes(e.kind)) continue;
-    if (e.dead) continue; // 被推翻的洞察：标记失效不删（错了还能翻回来），但不再「被想起来」
-    if (scopeSet && !memdb.scopeVisible(e, scopeSet)) continue;
-    if (e.keys.some((x) => skip.has(x))) continue;
+    if (kinds && !kinds.includes(e.kind)) { trace.candidates.push(traceCand(e, 'filtered', 'kinds')); continue; }
+    if (e.dead) { trace.candidates.push(traceCand(e, 'filtered', 'dead')); continue; } // 被推翻的洞察：标记失效不删（错了还能翻回来），但不再「被想起来」
+    if (scopeSet && !memdb.scopeVisible(e, scopeSet)) { trace.candidates.push(traceCand(e, 'filtered', 'scope', { keys: e.keys })); continue; }
+    if (e.keys.some((x) => skip.has(x))) { trace.candidates.push(traceCand(e, 'filtered', 'exclude')); continue; }
     const hit = e.keys.some((x) => want.has(x));
     const hay = `${e.text} ${e.keys.join(' ')}`;
     const wordHit = words.length ? (0.6 * words.filter((w) => hay.includes(w)).length) / words.length : 0;
@@ -232,17 +267,27 @@ function recallLocked(query, { keys = [], k = 3, kinds, scope, exclude = [], tou
     // 无 queryVec：rel 就是关键词分（原样）。有 queryVec：按 kwW/vecW 混合。
     const rel = semMode ? (kwW * kwRel + vecW * sem) : kwRel;
     // MIN_REL 过滤：keys 精确命中照旧无条件放行；语义路里余弦够高（≥0.35）的也算「换说法命中」
-    if (!hit && (semMode ? (rel < MIN_REL && sem < 0.35) : kwRel < MIN_REL)) continue;
-    scored.push({ e, score: scoreOf(e, rel, now, t) });
+    if (!hit && (semMode ? (rel < MIN_REL && sem < 0.35) : kwRel < MIN_REL)) {
+      trace.candidates.push(traceCand(e, 'filtered', 'min_rel', { kwRel: +kwRel.toFixed(3), sem: +sem.toFixed(3) }));
+      continue;
+    }
+    const sp = scoreParts(e, rel, now, t);
+    trace.candidates.push(traceCand(e, 'candidate', hit ? 'key_hit' : sem >= 0.35 ? 'vector_hit' : 'relevance', { kwRel: +kwRel.toFixed(3), sem: +sem.toFixed(3), score: sp }));
+    scored.push({ e, score: sp.total, parts: sp });
   }
   // 被遗忘的旧事：只有语义路够相似（≥0.35）才让它进候选，避免向量把一堆八竿子打不着的档案翻出来
   if (semMode) {
     for (const v of vecArchived) {
       if ((v._sem || 0) < 0.35) continue;
-      scored.push({ e: v, score: scoreOf(v, vecW * v._sem, now, t), archived: true });
+      const sp = scoreParts(v, vecW * v._sem, now, t);
+      trace.candidates.push(traceCand(v, 'candidate', 'archived_vector', { sem: +v._sem.toFixed(3), score: sp, archived: true }));
+      scored.push({ e: v, score: sp.total, parts: sp, archived: true });
     }
   }
   const ranked = scored.sort((a, b) => b.score - a.score).slice(0, k);
+  const chosen = new Set(ranked.map((x) => x.e.id));
+  for (const c of trace.candidates) if (c.decision === 'candidate' && chosen.has(c.id)) c.decision = 'selected';
+  trace.selected = ranked.map((x) => ({ id: x.e.id, text: String(x.e.text || '').slice(0, 60), score: x.parts }));
   const top = ranked.map((x) => x.e);
   if (touch && top.length) {
     const nowIsoStr = nowIso();
@@ -258,9 +303,24 @@ function recallLocked(query, { keys = [], k = 3, kinds, scope, exclude = [], tou
   // 这里不传 queryVec——语义候选已在上面统一排过序，兜底这条只管纯关键词翻旧事，职责单一。
   if (top.length < Math.min(k, 3)) {
     const known = new Set(all.map((e) => e.id));
-    for (const old of memdb.search(query, { k: Math.min(k, 3) - top.length, exclude: known, kinds, scope: scopeSet })) top.push({ ...old, archived: true });
+    for (const old of memdb.search(query, { k: Math.min(k, 3) - top.length, exclude: known, kinds, scope: scopeSet })) {
+      top.push({ ...old, archived: true });
+      trace.candidates.push(traceCand(old, 'selected', 'archive_fallback', { archived: true }));
+      trace.selected.push({ id: old.id, text: String(old.text || '').slice(0, 60), score: null, archived: true });
+    }
   }
+  const filtered = {};
+  for (const c of trace.candidates) if (c.decision === 'filtered') filtered[c.reason] = (filtered[c.reason] || 0) + 1;
+  trace.counts = { scanned: all.length, candidates: trace.candidates.length, selected: top.length, filtered };
+  recentTraces.push(trace);
+  if (recentTraces.length > TRACE_CAP) recentTraces.shift();
   return top;
+}
+
+/** 面板手动试跑：走同一条召回链路（touch:false 不改「上次想起」），只把那份旁路诊断交出去。 */
+export function recallExplain(query, opts = {}) {
+  recall(query, { ...opts, touch: false, probe: true });
+  return recentTraces[recentTraces.length - 1] || null;
 }
 
 export function ago(ts, now = Date.now()) {

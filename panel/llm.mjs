@@ -123,7 +123,7 @@ export async function chat(messages, opts = {}) {
  * 完整版：可以带 tools（OpenAI 兼容的 function calling），返回整条 message（content + tool_calls）。
  * QQ 小号那边的她（qq/brain.mjs）靠这个自己调工具。
  */
-export async function chatRaw(messages, { maxTokens = 300, temperature = 0.9, tag = 'other', essential = false, tools, model, baseUrl, apiKey } = {}) {
+export async function chatRaw(messages, { maxTokens = 300, temperature = 0.9, tag = 'other', essential = false, tools, model, baseUrl, apiKey, reasoningEffort, signal, noRecord = false, noRetry = false } = {}) {
   const cfg = readConfig().llm;
   if (!essential && !budgetLeft().ok) {
     const u = readUsage();
@@ -134,11 +134,19 @@ export async function chatRaw(messages, { maxTokens = 300, temperature = 0.9, ta
     throw new BudgetError('今天的模型预算用完了');
   }
   const body = { model: String(model || cfg.model || '').trim(), messages, max_tokens: maxTokens, temperature };
+  // 思考档位：只有聊天链路显式配了才带（qq.reasoningEffort），默认不塞这个字段。
+  // DeepSeek 等不认 reasoning_effort 的网关收到未知字段可能报 400，所以绝不默认加。
+  const effort = String(reasoningEffort || '').trim();
+  if (effort) body.reasoning_effort = effort;
   if (tools?.length) body.tools = tools;
   // 采样惩罚（压套话复读）：config.json 的 llm 段写了 frequencyPenalty / presencePenalty（>0）才带上。
   // 默认不带——不少 OpenAI 兼容网关不认这两个参数会直接 400，先 curl 验证过网关吃这套再往配置里写
   if (Number(cfg.frequencyPenalty) > 0) body.frequency_penalty = Number(cfg.frequencyPenalty);
   if (Number(cfg.presencePenalty) > 0) body.presence_penalty = Number(cfg.presencePenalty);
+  // 竞速（chatRaceMs）：外部传 signal 让上层能取消输掉的那一路；noRetry 关掉内部 3 秒重试——
+  // 竞速本来就是冗余，再叠一次重试会把两条路都拖慢，且 90 秒硬超时对慢速判定太迟。
+  // 两路都带自己的超时 + 外部取消信号，谁先被取消/超时就停，不占连接。
+  const mkSignal = () => signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000);
   // 高峰期限流（429/5xx/too busy）和网络抖动，隔 3 秒重试一次——这种错再问一遍大概率就过；
   // 401/404/余额这类重试也没用的，第一下就抛，别白等
   for (let attempt = 0; ; attempt++) {
@@ -148,11 +156,13 @@ export async function chatRaw(messages, { maxTokens = 300, temperature = 0.9, ta
         method: 'POST',
         headers: authHeaders(apiKey),
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(90000),
+        signal: mkSignal(),
       });
     } catch (e) {
+      if (signal?.aborted) { const err = new Error('这路被竞速取消了'); err.aborted = true; throw err; }
       const err = new Error(`连不上模型接口（${e.cause?.code || e.message}），检查地址，或者对应的服务有没有在跑`);
-      if (!attempt) { await new Promise((r) => setTimeout(r, 3000)); continue; }
+      err.gateway = true; // 网关/网络类失败：聊天热路径可降档到备用网关（后台任务不走 fallback）
+      if (!attempt && !noRetry) { await new Promise((r) => setTimeout(r, 3000)); continue; }
       throw err;
     }
     const j = await res.json().catch(() => ({}));
@@ -162,15 +172,18 @@ export async function chatRaw(messages, { maxTokens = 300, temperature = 0.9, ta
       const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
       // 200 但空回话（没字也没工具调用）：flash 档网关限流/降级的已知行为——隔 3 秒重试一次，
       // 两次都空才认（调用方的「没回话」兜底各自有日志）。带 tool_calls 的空文字是合法回包，不重试
-      if (!out && !toolCalls.length && !attempt) { await new Promise((r) => setTimeout(r, 3000)); continue; }
+      if (!out && !toolCalls.length && !attempt && !noRetry) { await new Promise((r) => setTimeout(r, 3000)); continue; }
       // 接口没回 usage 就按字数估（中文大约 1 字 1 token 多一点）
-      const est = Math.round((JSON.stringify(messages).length + out.length) / 1.5);
-      try { record(tag, Number(j.usage?.total_tokens) || est, essential); } catch { /* 记账失败不影响 */ }
-      return { content: out, toolCalls, finish: String(j.choices?.[0]?.finish_reason || ''), raw: msg };
+      const tokens = Number(j.usage?.total_tokens) || Math.round((JSON.stringify(messages).length + out.length) / 1.5);
+      // noRecord：竞速两路都先不记账，等决出赢家由上层记一次，避免输的那路也烧掉额度
+      if (!noRecord) { try { record(tag, tokens, essential); } catch { /* 记账失败不影响 */ } }
+      return { content: out, toolCalls, finish: String(j.choices?.[0]?.finish_reason || ''), raw: msg, tokens };
     }
+    if (signal?.aborted) { const err = new Error('这路被竞速取消了'); err.aborted = true; throw err; }
     const err = new Error(`模型接口报错：${explain(res.status, j.error?.message || j.message)}`);
     const again = res.status === 429 || res.status >= 500 || /too busy|overload/i.test(String(j.error?.message || j.message));
-    if (again && !attempt) { await new Promise((r) => setTimeout(r, 3000)); continue; }
+    if (again) err.gateway = true; // 限流/5xx 也算网关类失败，聊天热路径可降档到备用网关
+    if (again && !attempt && !noRetry) { await new Promise((r) => setTimeout(r, 3000)); continue; }
     throw err;
   }
 }
@@ -202,13 +215,16 @@ export function chatModelOpts(modelOverride) {
     // 网关留空 = 沿用主模型网关；主模型也没填才落回 DeepSeek 官方。
     baseUrl: String(q.modelBaseUrl || '').trim() || String(cfg.llm.baseUrl || '').trim() || DEFAULT_CHAT_BASE,
     apiKey: String(s.qqModelApiKey || '').trim() || String(s.llmApiKey || '').trim() || '',
+    reasoningEffort: String(q.reasoningEffort || '').trim(), // 思考档位，空 = 不传；只有聊天链路用
   };
 }
 
 /** 备用聊天模型：名字来自 qq.modelFallback，网关和 Key 固定回主模型那套 */
 function chatFallbackOpts() {
   const model = String(readConfig().qq.modelFallback || '').trim();
-  return model ? { ...mainModelOpts(), model } : null;
+  // reasoningEffort: '' 是刻意的：降档回主模型网关（通常 DeepSeek）时，别把聊天专用的
+  // reasoning_effort 带过去——不认这个字段的网关会直接 400，把降档这条路也堵死。
+  return model ? { ...mainModelOpts(), model, reasoningEffort: '' } : null;
 }
 
 /**
@@ -221,23 +237,194 @@ export function isConfigError(err) {
   return /API Key 不对|API Key|接口地址不对|模型名格式不对|没有这个模型|余额|insufficient|quota|billing|payment required/i.test(m);
 }
 
+/** 网关/网络类失败（限流 429、5xx、连不上）：chatRaw 抛错时打了 err.gateway 标记 */
+export function isGatewayError(err) {
+  return !!(err && typeof err === 'object' && err.gateway);
+}
+
+/** 可取消的等待：竞速里主模型先回时要把定时器清掉，不然事件循环被吊住（测试尤其明显） */
+function delay(ms) {
+  let t;
+  const p = new Promise((res) => { t = setTimeout(res, ms); });
+  return { p, cancel: () => clearTimeout(t) };
+}
+/** 有正文或工具调用才算拿到话；SKIP 是正文、工具轮次的空文字合法，都不算空回包 */
+const usable = (o) => !!(o && o.ok && (o.r?.content || o.r?.toolCalls?.length));
+/** 报错经过 explain() 翻成人话、不含 Key；再截 160 字防超长，抹掉可能漏出来的 sk- 串 */
+const safeReason = (e) => String(e?.message || e || '').slice(0, 160).replace(/sk-[A-Za-z0-9_-]{4,}/g, 'sk-***');
+
+/** 降档日志 + 告警 + 换备用网关/Key 打一次。备用不清思考档位由 chatFallbackOpts 负责。 */
+function noteFallback(primary, fallback, reason) {
+  const why = String(reason || '').slice(0, 80);
+  try {
+    // meta 给面板折叠同类降档用（纯加字段，老日志没有 meta 也能按文案识别）
+    logAction({
+      kind: 'llm', source: 'auto', ok: false, target: primary,
+      detail: `${why}，降档到备用模型 ${fallback}`,
+      meta: { llmFallback: 1, primary: String(primary || ''), fallback: String(fallback || ''), reason: why },
+    });
+  } catch { /* 日志不挡 */ }
+  import('./alert.mjs').then((m) => m.alert('llm:fallback', `聊天模型 ${primary} 连续超时或故障，已自动换备用 ${fallback}（6 小时内不重复提醒）`)).catch(() => {});
+}
+
+/**
+ * 串行降级链（没有竞速 / 关掉竞速时走这条）：以下任一情况换备用网关重试一次——
+ *   1. 配置类错（Key 失效、模型名/地址写错、余额不足）；
+ *   2. 网关类错（429 限流、5xx、连不上）——主备是不同网关，换过去真能救回来；
+ *   3. 空回包（200 但没字没工具调用）——思考型模型吃满预算、网关降级都会这样。
+ * 不降档：BudgetError（换模型也一样没额度）、没配备用、备用和当前同名。
+ */
+async function chatRawSerial(messages, opts, fb, cfg, primary, fallback, canFallback) {
+  let r;
+  let reason = '';
+  try {
+    r = await chatRaw(messages, opts);
+    if (!r.content && !r.toolCalls?.length) reason = '主模型空回包（没返回正文，可能思考吃满预算或网关降级）';
+  } catch (e) {
+    if (e instanceof BudgetError || !canFallback || (!isConfigError(e) && !isGatewayError(e))) throw e;
+    reason = safeReason(e);
+  }
+  // 没得降、或这轮正常拿到话：servedBy/servedUrl 给面板回显用，纯 added field。
+  // 空回包又没备用时原样返回（不抛错）——调用方有自己的兜底日志，不能在这里断链。
+  if (!canFallback || !reason) {
+    return { ...r, servedBy: primary, servedUrl: String(opts.baseUrl || cfg.llm.baseUrl || '') };
+  }
+  noteFallback(primary, fallback, reason);
+  const r2 = await chatRaw(messages, { ...opts, ...fb });
+  return { ...r2, servedBy: fallback, servedUrl: String(fb.baseUrl || cfg.llm.baseUrl || ''), fallbackReason: reason };
+}
+
+/**
+ * 竞速降级：主模型先发，超过 raceMs 还没回就并发打备用；备用先回时再给主 graceMs 优先窗口。
+ * 两路都 noRecord，决出赢家后只记一次账；输的那路立刻 abort，不在后台烧连接。
+ * 目标：Gemini 卡住时用户 10 秒左右拿到话，同时 Gemini 只是「稍微慢」时仍然由她自己回。
+ */
+async function chatRawRace(messages, opts, fbCfg, cfg, primary, fallback, raceMs, graceMs) {
+  const mainCtl = new AbortController();
+  let fbCtl = null;
+  let main = null; // {ok:true,r} | {ok:false,e}
+  let fbOut = null; // 备用的结果，别和参数 fbCfg 重名
+  let wakeMain;
+  let wakeFb;
+  const mainDone = new Promise((res) => { wakeMain = res; });
+  let fbDone = null;
+
+  // 主路：关掉内部重试——空回包/429 等 3 秒重试会吃掉竞速窗口，让「慢」和「空包」分不清；
+  // 竞速本身就是冗余，出错立刻交给降档链判定。取消时立刻停。
+  chatRaw(messages, { ...opts, signal: mainCtl.signal, noRecord: true, noRetry: true })
+    .then((r) => { main = { ok: true, r }; wakeMain('main'); }, (e) => { main = { ok: false, e }; wakeMain('main'); });
+
+  // 第一阶段：主在 raceMs 内出结果就按老规矩办（不启备用）
+  const raceWait = delay(raceMs);
+  await Promise.race([mainDone, raceWait.p]);
+  raceWait.cancel();
+  if (main) {
+    if (usable(main)) return finishMain(main.r);
+    // 主在竞速窗口内就出结果了，但不可用：空回包直接降档；真报错要和串行链同样判定
+    if (!main.ok) {
+      if (main.e instanceof BudgetError || (!isConfigError(main.e) && !isGatewayError(main.e))) throw main.e;
+    }
+    const reason = main.ok ? '主模型空回包（没返回正文，可能思考吃满预算或网关降级）' : safeReason(main.e);
+    return finishFallbackFromSerial(reason);
+  }
+
+  // 10 秒到主还没回 → 并发打备用
+  fbCtl = new AbortController();
+  fbDone = new Promise((res) => { wakeFb = res; });
+  chatRaw(messages, { ...opts, ...fbCfg, signal: fbCtl.signal, noRecord: true })
+    .then((r) => { fbOut = { ok: true, r }; wakeFb(); }, (e) => { fbOut = { ok: false, e }; wakeFb(); });
+
+  const timeoutReason = `主模型 ${primary} 超过 ${raceMs / 1000} 秒未响应`;
+
+  function finishMain(r) {
+    if (fbCtl && !fbOut) fbCtl.abort();
+    try { record(String(opts.tag || 'other'), Number(r.tokens) || 0, !!opts.essential); } catch { /* 记账不挡回复 */ }
+    return { ...r, servedBy: primary, servedUrl: String(opts.baseUrl || cfg.llm.baseUrl || '') };
+  }
+  function finishFallback(r, reason) {
+    if (!main) mainCtl.abort();
+    try { record(String(opts.tag || 'other'), Number(r.tokens) || 0, !!opts.essential); } catch { /* 记账不挡回复 */ }
+    noteFallback(primary, fallback, reason);
+    return { ...r, servedBy: fallback, servedUrl: String(fbCfg.baseUrl || cfg.llm.baseUrl || ''), fallbackReason: reason };
+  }
+  // 主在第一阶段就挂了：备用还没启，走一次普通的串行降档（chatRaw 自己记账）
+  function finishFallbackFromSerial(reason) {
+    noteFallback(primary, fallback, reason);
+    return chatRaw(messages, { ...opts, ...fbCfg }).then((r2) => ({
+      ...r2, servedBy: fallback, servedUrl: String(fbCfg.baseUrl || cfg.llm.baseUrl || ''), fallbackReason: reason,
+    }));
+  }
+
+  // 第二阶段：等任一路先回
+  await Promise.race([fbDone, mainDone]);
+
+  // 主先出可用结果（不管备用回没回）→ 主赢，取消备用
+  if (usable(main)) return finishMain(main.r);
+
+  if (usable(fbOut)) {
+    // 备用先回 → 再给主 graceMs 优先窗口：窗口内主回了仍用她
+    if (!main) {
+      const graceWait = delay(graceMs);
+      await Promise.race([mainDone, graceWait.p]);
+      graceWait.cancel();
+    }
+    if (usable(main)) return finishMain(main.r);
+    return finishFallback(fbOut.r, timeoutReason);
+  }
+
+  // 到这里两路都没出可用结果，按错的情况分派
+  if (main && !main.ok) {
+    // 主已报错 → 等备用（备用已在飞），备用好就用备用
+    await fbDone;
+    if (usable(fbOut)) return finishFallback(fbOut.r, safeReason(main.e));
+    throw fbOut?.e || main.e;
+  }
+  // 备用先错、主还在飞 → 继续等主（它有自己 90 秒硬超时兜底）
+  await mainDone;
+  if (usable(main)) return finishMain(main.r);
+  throw main?.e || fbOut?.e || new Error('主备都没回话');
+}
+
+/**
+ * A1 聊天降级链：配置错/网关错/空回包换备用；opening 慢超过 chatRaceMs 时竞速备用，
+ * 备用先回再给主 chatRaceGraceMs 优先窗口。配置为 0 即关掉竞速，走老串行链。
+ */
 export async function chatRawWithFallback(messages, opts = {}) {
   const cfg = readConfig();
   const primary = opts.model || cfg.llm.model || '';
   const fb = chatFallbackOpts();
   const fallback = fb?.model || '';
-  try {
-    return await chatRaw(messages, opts);
-  } catch (e) {
-    // 没配备用、错误不是配置类、或者备用就是当前模型——原样抛，不吞
-    if (!fb || fallback === primary || !isConfigError(e) || e instanceof BudgetError) throw e;
-    try {
-      logAction({ kind: 'llm', source: 'auto', ok: false, target: primary, detail: `聊天模型报错（${String(e.message).slice(0, 80)}），降档到备用模型 ${fallback}` });
-    } catch { /* 日志不挡 */ }
-    // 告警走动态 import 破 llm→notify→llm 的环；发不出去也不影响降档
-    import('./alert.mjs').then((m) => m.alert('llm:fallback', `聊天模型 ${primary} 挂了，已自动换备用 ${fallback}（6 小时内不重复提醒）`)).catch(() => {});
-    return chatRaw(messages, { ...opts, ...fb });
+  const canFallback = !!fb && fallback !== primary;
+  const raceMs = Math.max(0, Number(cfg.qq?.chatRaceMs ?? 10000));
+  const graceMs = Math.max(0, Number(cfg.qq?.chatRaceGraceMs ?? 1500));
+
+  if (canFallback && raceMs > 0 && !opts.noRace) {
+    return chatRawRace(messages, opts, fb, cfg, primary, fallback, raceMs, graceMs);
   }
+  return chatRawSerial(messages, opts, fb, cfg, primary, fallback, canFallback);
+}
+
+/**
+ * 面板「测试回话模型」：按她回话的真实链路（QQ 专用网关/Key/模型 + 降档）打一条短句。
+ * 回显配置值和实际服务她的模型，让「到底用的哪个」一眼可见；不写记忆、不发消息、不碰人设。
+ */
+export async function chatModelPing() {
+  const o = chatModelOpts();
+  const r = await chatRawWithFallback(
+    [{ role: 'user', content: '回复「在呢」两个字' }],
+    // 思考型模型（Gemini 3/4）的思考 token 计入输出，30 会被吃光变成空回包——给足预算探针才准。
+    // noRace：探针要测主模型真实延迟和报错，不能被备用抢答掩盖。
+    { ...o, maxTokens: 300, temperature: 0, tag: 'test', essential: true, noRace: true },
+  );
+  return {
+    model: o.model,
+    baseUrl: o.baseUrl,
+    servedBy: String(r.servedBy || o.model),
+    servedUrl: String(r.servedUrl || o.baseUrl),
+    fallback: String(readConfig().qq.modelFallback || '').trim(),
+    fallbackReason: String(r.fallbackReason || ''),
+    reply: r.content,
+  };
 }
 
 // ─── 看图：不走 DSH，固定走 ModelScope 的视觉模型 ───

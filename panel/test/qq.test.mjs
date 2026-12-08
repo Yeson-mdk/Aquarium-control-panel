@@ -297,6 +297,27 @@ test('命令重试：明说要图她没给 → 降温度再问一次；普通聊
   assert.equal(c.text, '从前有座山');
 });
 
+test('表情包频率硬闸：Gemini 条条发图时被程序掐住，被吞的空回复不冒「嗯？」；明确要图豁免', async () => {
+  const { writeTuning: wt, resetTuning: rt } = await import('../qq/tuning.mjs');
+  try {
+    wt({ sticker: { ownerEvery: 2 } });
+    brain.resetStickerQuota();
+    // 第一条：只想发一张图（占掉额度）；llmQueue 给纯 tool_call、无正文
+    llmQueue.push({ content: '', tool_calls: [{ id: 'q1', type: 'function', function: { name: 'send_sticker', arguments: JSON.stringify({ name: 'happy_开心' }) } }] }, { content: '' });
+    const first = await brain.reply('看这个', { peer: 'p:96001', qq: '96001', name: '小甲', fids: [] });
+    assert.equal(first.sticker, 'happy_开心', '第一条照发');
+    // 第二条：又只想发图——频率没到，被吞；正文空、不该硬补「嗯？」
+    llmQueue.push({ content: '', tool_calls: [{ id: 'q2', type: 'function', function: { name: 'send_sticker', arguments: JSON.stringify({ name: 'happy_开心' }) } }] }, { content: '' });
+    const second = await brain.reply('看这个', { peer: 'p:96001', qq: '96001', name: '小甲', fids: [] });
+    assert.ok(!second.sticker, '紧跟着的第二张被闸拦下');
+    assert.ok(!/^嗯？$/.test(second.text), '被吞图的空回复不硬补「嗯？」——频率没到就是这轮不发');
+    // 明确点名要图：豁免，照发
+    llmQueue.push({ content: '才不给你看呢' }, { content: '喏', tool_calls: [{ id: 'q3', type: 'function', function: { name: 'send_sticker', arguments: JSON.stringify({ name: 'happy_开心' }) } }] }, { content: '给[FAV:{"d":1,"why":"磨不过"}]' });
+    const asked = await brain.reply('来个表情', { peer: 'p:96001', qq: '96001', name: '小甲', fids: [] });
+    assert.equal(asked.sticker, 'happy_开心', '明说要图，频率闸豁免');
+  } finally { brain.resetStickerQuota(); rt(); }
+});
+
 test('表情包频率进调参（tuning.sticker）：面板改几条配一张，说明书跟着变', async () => {
   const { writeTuning, resetTuning } = await import('../qq/tuning.mjs');
   try {
@@ -2135,6 +2156,10 @@ test('表情包复读兜底：模型吐裸文件名/历史标记/正文末尾缀
   assert.equal(echo('我觉得 shy_害羞 那张挺好看'), null, '名字在句中、不是末尾独立标记 → 正常聊天不误转');
   assert.equal(echo('不存在的表情包_xyz'), null, '不存在的名字不转');
   assert.equal(echo('xxshy_害羞'), null, '名字粘在别的词里不切');
+  // 线上原样（2026-12-08 群）：名字写在正文最前面、还紧贴正文——以前三种形态都不认，裸名直接发出去了
+  assert.deepEqual(echo('pout_傲娇你们这图是批发来的吧，一个个排着队发，字面意思我可不接啊。'),
+    { name: 'pout_傲娇', text: '你们这图是批发来的吧，一个个排着队发，字面意思我可不接啊。' }, '行首缀名转图、正文留着');
+  assert.equal(echo('不会是表情_xyz后面跟正文'), null, '行首前缀不在池里不误转');
 
   // 线上原样：正文末尾缀一张图，正文照留、标记转图
   assert.deepEqual(echo('揍谁呀，我打不过的，尾巴一拍水花全溅自己身上 shy_害羞'),
@@ -2161,6 +2186,13 @@ test('表情包复读兜底：模型吐裸文件名/历史标记/正文末尾缀
   const out3 = await brain.reply('谁欺负你了', { qq: '48003', peer: 'p:48003', name: '小己', fids: [] });
   assert.equal(out3.sticker, 'shy_害羞', '末尾标记转成图');
   assert.equal(out3.text, '揍谁呀，我打不过的，尾巴一拍水花全溅自己身上', '正文原样保留，不丢话');
+
+  // 集成：线上那条行首缀名——转真图，正文不漏文件名
+  llmQueue.push({ content: 'pout_傲娇你们这图是批发来的吧，一个个排着队发，字面意思我可不接啊。' });
+  const outHead = await brain.reply('鲸鲸糙你', { qq: '48005', peer: 'p:48005', name: '小辛', fids: [] });
+  assert.equal(outHead.sticker, 'pout_傲娇', '行首缀名转成真图');
+  assert.doesNotMatch(outHead.text, /pout_傲娇/, '裸名不再当话说出去');
+  assert.match(outHead.text, /你们这图是批发来的吧/, '正文照常留着');
 
   // 集成：线上原样——正文夹表情名末尾缀独白，reply 出来正文干净、图单发、独白不漏
   llmQueue.push({ content: '上班呢，还捧着心过来，行吧，我收下了。\n一早上来就夸我，我这不是好好在这儿待着嘛。\nshy_害羞\n<br> （老大这算闲着还是摸鱼，上班不是该忙着呢）' });

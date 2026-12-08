@@ -537,17 +537,25 @@ ${view.insights.length > 150 ? '\n活着的洞察超过 150 条了：新洞察�
     );
     const added = [];
     const held = [];
-    // 素材里的 id 是 [abc123] 格式展示的，模型常连着包装原样抄回来——先把皮剥了再精确匹配，
-    // 不然整晚的洞察全按「依据对不上」拒掉（2026-11-10 线上教训，2026-11-22 又犯）。
-    // id 本身是纯 ASCII 小写字母数字（时间戳36 + 4位随机），所以首尾的非字母数字都是包装，可放心剥：
-    //   引号/括号/反引号/#号/中文标点/空白，以及模型偶尔加的「id: xxx」「编号 xxx」标签前缀。
-    // 整体小写归一（模型抄成大写也能认）。不做「第3条→第3个记忆」这类序号映射——那是替模型猜，
-    // 等于放宽校验，不要。剥完仍须精确命中 byId：编造或抄错的 id 照样对不上，校验闸一点没松。
-    const bareId = (v) => {
-      let s = String(v ?? '').trim().toLowerCase()
+    // 素材里的 id 是 [abc123] 格式展示的，模型常连着包装原样抄回来——先剥皮再精确匹配，
+    // 不然整晚的洞察全按「依据对不上」拒掉（2026-11-10 线上教训，2026-11-22 又犯，2026-12-04 又犯）。
+    // 老办法只剥首尾固定的几个字符，壳一换花样就漏：英文双引号 "id"、粗体 **id**、markdown 链接
+    // [id](msg) 全都剥不干净（字符类里没 "、结尾的 *、](…)）。今晚 1 条全军覆没大概率就是这种。
+    // 改成「抓 id 本体」：真实 id 一律是 12 位纯小写字母数字（时间戳36 + 4位随机，全库核对过），
+    // 所以直接从字符串里正则抓 [a-z0-9]{12}，逐个精确命中白名单。剥壳那条路保留着兜底（处理大写等）。
+    // 关键是校验一点没松：抓出来仍须精确命中 byId/oldIds 才算，编造或抄错的 id 照样对不上；
+    // 也不做「第3条→第3个记忆」这种序号映射——那是替模型猜，不要。
+    const pickIds = (v, known) => {
+      const s = String(v ?? '').toLowerCase();
+      const hits = new Set();
+      const bare = s.trim()
         .replace(/^[`'「」『』【】\[\]()（）#＃*•\-—\s]+/, '')
-        .replace(/[`'「」『』【】\[\]()（）,，。.；;：:!！?？\s]+$/, '');
-      return s.replace(/^(?:id|编号|序号)\s*[:：]?\s*/, '');
+        .replace(/[`'「」『』【】\[\]()（）,，。.；;：:!！?？\s]+$/, '')
+        .replace(/^(?:id|编号|序号)\s*[:：]?\s*/, '');
+      if (known.has(bare)) hits.add(bare);
+      // 壳没剥干净就从原串里抓 12 位本体（引号/粗体/链接尾巴/标签前缀都绕过去了）
+      for (const m of s.matchAll(/[a-z0-9]{12}/g)) if (known.has(m[0])) hits.add(m[0]);
+      return [...hits];
     };
     // 模型偶尔把单元素数组写成裸字符串（from: "id" 而非 ["id"]）：包成单元素数组。
     // 只是格式容错——里面是不是真实 id 仍由下面的 byId.has 精确判定，校验没松。
@@ -556,7 +564,7 @@ ${view.insights.length > 150 ? '\n活着的洞察超过 150 条了：新洞察�
     for (const x of gave) {
       if (!x || typeof x !== 'object') continue;
       const text = str(x.text, 120);
-      const from = [...new Set(asList(x.from).map(bareId))].filter((id) => byId.has(id));
+      const from = [...new Set(asList(x.from).flatMap((v) => pickIds(v, byId)))];
       if (!text || !from.length) continue; // 写不进真实 id 的依据不可信：整条忽略，宁可少不要错
       const why = str(x.why, 80);
       // B2：洞察继承证据来源的 keys（并集，去掉 owner——号主私事不能因为被归纳过就漏给外人看）。
@@ -573,10 +581,15 @@ ${view.insights.length > 150 ? '\n活着的洞察超过 150 条了：新洞察�
       logAction({ kind: 'mind', source: 'auto', ok: false, detail: `💭 今晚的洞察 ${held.length} 条待审（面板「记忆」页放行或丢掉）` });
     }
     let retired = 0;
-    for (const id of asList(j.retire).map(bareId)) if (oldIds.has(id) && memory.retire(id)) retired++;
+    for (const id of [...new Set(asList(j.retire).flatMap((v) => pickIds(v, oldIds)))]) if (memory.retire(id)) retired++;
     if (added.length || retired) logAction({ kind: 'mind', source: 'auto', detail: `💭 今晚的洞察：${added.length} 条${retired ? `，推翻 ${retired} 条旧的` : ''}` });
-    // 全军覆没也要留痕：模型给了条目但一条都没过校验，和「模型没给」在日志上分不开的话没法排查
-    if (gave.length && !added.length && !held.length && !retired) logAction({ kind: 'mind', source: 'auto', ok: false, detail: `💭 今晚的洞察：模型给了 ${gave.length} 条，但依据 id 全对不上，一条都没进流` });
+    // 全军覆没也要留痕：模型给了条目但一条都没过校验，和「模型没给」在日志上分不开的话没法排查。
+    // 带上模型原话（from / retire 原样），下次一眼能看出是壳没剥干净、抄错 id 还是凭空编——
+    // 2026-12-04 就吃亏在日志只有一句「全对不上」，没法判断模型到底给了什么。限长防刷屏。
+    if (gave.length && !added.length && !held.length && !retired) {
+      const raw = gave.map((x) => x && typeof x === 'object' ? JSON.stringify({ from: x.from, retire: x.retire }) : String(x)).join(' | ');
+      logAction({ kind: 'mind', source: 'auto', ok: false, detail: `💭 今晚的洞察：模型给了 ${gave.length} 条，但依据 id 全对不上，一条都没进流（原话：${raw.slice(0, 240)}）` });
+    }
     return { added, held: held.length, retired };
   } catch (e) {
     // 静默吞掉的话线上连挂 N 晚日志上一片安静（2026-11-10 真发生了）：失败必须留痕，明晚再试

@@ -44,6 +44,17 @@ test('活动记录：剔除 perceive 群背景（防刷屏），但保留 big_ev
   assert.doesNotMatch(filterLine, /a\.kind !== 'big_event'/, 'big_event 大事件必须留在活动记录，不能跟群背景一起被剔');
 });
 
+test('活动记录：降档日志两处入口都开折叠，且 tlItem 会渲染折叠组', () => {
+  assert.match(src, /api\('\/api\/actions\?limit=6&fold=1'\)/, '首页最近动作必须开折叠，否则首页还是刷屏');
+  assert.match(src, /new URLSearchParams\(\{ limit: 400, fold: 1,/, '活动记录页必须开折叠');
+  assert.match(src, /const g = a\.__fb;\s*if \(g && g\.count > 1\)/, 'tlItem 必须有折叠分支');
+  assert.match(src, /展开 \$\{g\.count\} 条明细/, '折叠条必须能展开看明细');
+  const foldSrc = readFileSync(join(fileURLToPath(new URL('../action-fold.mjs', import.meta.url))), 'utf-8');
+  assert.match(foldSrc, /GAP_MS = 10 \* 60 \* 1000/, '折叠窗口 10 分钟');
+  const panelSrc = readFileSync(join(fileURLToPath(new URL('../panel.mjs', import.meta.url))), 'utf-8');
+  assert.match(panelSrc, /q\.get\('fold'\) === '1' \? foldFallbacks\(sliced\) : sliced/, '不带 fold 参数时接口保持原样');
+});
+
 test('记忆页「日子」必须读后端全量 days，不能从被挤爆的 recent 里筛', () => {
   assert.match(src, /const days = \(mem\?\.days \|\| keep\.filter/,
     'renderMemories 的 days 必须优先读 mem.days；退回 recent 筛会让刷视频经历被高频群背景挤出窗口');
@@ -71,4 +82,16 @@ test('序9/序10 记忆用独立 kind，不挤占 chat 对话日结', () => {
   const pSrc = readFileSync(join(fileURLToPath(new URL('../qq/perceive.mjs', import.meta.url))), 'utf-8');
   assert.match(pSrc, /kind: 'background'/, '群背景必须是 background kind');
   assert.match(pSrc, /kind: 'big_event'/, '大事件必须是 big_event kind，不再用 chat');
+});
+
+test('召回归因是只读旁路：面板能看，聊天上下文不许读', () => {
+  const panelSrc = readFileSync(join(fileURLToPath(new URL('../panel.mjs', import.meta.url))), 'utf-8');
+  const memSrc = readFileSync(join(fileURLToPath(new URL('../memory.mjs', import.meta.url))), 'utf-8');
+  const ctxSrc = readFileSync(join(fileURLToPath(new URL('../qq/context.mjs', import.meta.url))), 'utf-8');
+  assert.match(src, /data-v="trace"/, '记忆页要有「召回归因」标签');
+  assert.match(src, /\/api\/memory\/trace\/probe/, '试跑走只读 probe 接口');
+  assert.match(panelSrc, /'GET \/api\/memory\/trace'/, '面板要有归因读取接口');
+  assert.match(panelSrc, /'POST \/api\/memory\/trace\/probe'/, '面板要有归因试跑接口');
+  assert.match(memSrc, /touch: false, probe: true/, '试跑不能改「上次想起」');
+  assert.doesNotMatch(ctxSrc, /recallExplain|recallTraces/, '聊天上下文不许读归因旁路——不碰模型输入是这条功能的底线');
 });

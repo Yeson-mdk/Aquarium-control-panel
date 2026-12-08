@@ -18,6 +18,7 @@ import { dirname, join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as bili from './bili.mjs';
 import * as llm from './llm.mjs';
+import { foldFallbacks } from './action-fold.mjs';
 import * as tuningMod from './qq/tuning.mjs';
 import * as auto from './autopilot.mjs';
 import * as notify from './notify.mjs';
@@ -39,7 +40,7 @@ import { installProcessGuard } from './guard.mjs';
 import { openAsHer } from './browser.mjs';
 import {
   FILES, SHICHEN, localDate, logAction, readActions, readTasks, addTask, updateTask,
-  readReview, updateReview, readConfig, writeConfig, readSecrets, writeSecrets,
+  readReview, updateReview, readConfig, writeConfig, readSecrets, writeSecrets, secretUpdate,
   readState, writeState, readJsonl, todayCounts, nowIso,
   readBlocks, clearBlock, withBlock, ACTION_NAMES, readVip, writeVip, readWishes, finishWish, readPause, clearPause,
 } from './store.mjs';
@@ -219,6 +220,15 @@ const routes = {
   'GET /api/memdb': async () => memdb.stats(),
   'POST /api/memdb/search': async (_q, b) => ({ stats: memdb.stats(), hits: memdb.search(String(b?.q || ''), { k: 30, facts: true }) }), // 号主 facts 的留底一起搜（她的 recall 不带）
   'GET /api/memory': async () => ({ ...memory.memoryView(50), insightPending: mind.readMind().insightPending || [] }), // 记忆页：在记 / 印象 / 洞察各拉 50 条 + 档案规模 + 待审洞察
+  // 召回归因（只读旁路）：最近 12 次 recall 的候选去留；不写盘、不改聊天输入，删掉这条 API 也不影响她
+  'GET /api/memory/trace': async () => ({ recent: memory.recallTraces() }),
+  // 面板手动试跑同一条召回链路：touch:false + probe 标记，不会改「上次想起」也不会混进真实轮次
+  'POST /api/memory/trace/probe': async (_q, b) => {
+    const query = String(b?.q || '').trim();
+    if (!query) throw new Error('先写一句话再试');
+    const scope = Array.isArray(b?.scope) ? b.scope.filter(Boolean).map(String) : null;
+    return { trace: memory.recallExplain(query, { k: Math.min(10, Math.max(1, Number(b?.k) || 3)), scope: scope?.length ? scope : undefined }) };
+  },
   'GET /api/friends': async () => friends.friendsView(), // 记忆页「朋友们」：档案 + 好感 + 朋友圈近况
   // 朋友档案里删单条：带原文 expect 校验，中途被整理挤位就拒绝，不误伤别的记录
   'POST /api/friends/note/delete': async (_q, b) => friends.deleteNote(b?.key, b?.i, b?.expect),
@@ -281,7 +291,9 @@ const routes = {
     if (date) list = list.filter((a) => localDate(new Date(a.ts)) === date);
     if (s) list = list.filter((a) => `${a.title} ${a.detail} ${a.target}`.includes(s));
     const limit = Number(q.get('limit') || 200);
-    return { total: list.length, list: list.slice(-limit).reverse() };
+    const sliced = list.slice(-limit).reverse();
+    // fold=1：只折叠展示，不改写入和 total（total 仍是原始记录数）
+    return { total: list.length, list: q.get('fold') === '1' ? foldFallbacks(sliced) : sliced };
   },
 
   // 任务箱
@@ -324,7 +336,10 @@ const routes = {
     if (typeof embeddingApiKey === 'string' && embeddingApiKey.trim()) writeSecrets({ embeddingApiKey: embeddingApiKey.trim() }); // 向量专用密钥，只存本机，留空不改
     if (typeof amapKey === 'string' && amapKey.trim()) writeSecrets({ amapKey: amapKey.trim() }); // 高德 Key（天气 + 经纬度），只存本机 secrets.json，留空不改
     if (typeof llmApiKey === 'string') writeSecrets({ llmApiKey: llmApiKey.trim() });
-    if (typeof qqModelApiKey === 'string') writeSecrets({ qqModelApiKey: qqModelApiKey.trim() }); // 聊天专用 Key，留空 = 复用主模型 Key
+    // 聊天专用 Key：留空不改（password 框不回显已存值，空串是「没动」不是「清空」）。
+    // 老逻辑把空串也写进去，导致每次保存/测试都把已存 Key 抹掉。要回退主模型 Key，去 secrets.json 删这一项。
+    const chatKeyUpdate = secretUpdate(qqModelApiKey);
+    if (chatKeyUpdate) writeSecrets({ qqModelApiKey: chatKeyUpdate });
     if (typeof onebotToken === 'string' && onebotToken.trim()) writeSecrets({ onebotToken: onebotToken.trim() });
     // WorldX 回调 token：存 secrets 不进 config（config 整份回传页面），留空不改
     if (typeof worldxToken === 'string' && worldxToken.trim()) writeSecrets({ worldxToken: worldxToken.trim() });
@@ -375,6 +390,9 @@ const routes = {
     return autopilotView();
   },
   'POST /api/autopilot/llm-test': async () => ({ ok: true, reply: await llm.ping() }),
+  // 测「她回话」用的独立聊天模型：走 QQ 真实回话链路（含网关/Key/降档），回显实际服务的模型名。
+  // 跟上面那个只测后台主模型的 llm-test 分开，别再让人分不清测的是哪个。
+  'POST /api/qq/chat-model-test': async () => ({ ok: true, ...(await llm.chatModelPing()) }),
   // 阶段四：测向量模型连通性——真打一条短句，拿回维度/耗时；没配或接口挂了返回 ok:false + 人话原因。
   // 只做一次 embedding，不碰 syncAll、不改任何记忆，纯粹是「这把钥匙能不能开门」的探针。
   'POST /api/autopilot/embed-test': async () => {

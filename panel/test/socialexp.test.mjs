@@ -25,9 +25,10 @@ test('add：去重——一模一样的文本不收第二条', () => {
   assert.equal(socialexp.add('先接住对方的情绪再接话', 'manual', T), 0);
 });
 
-test('expText：有货时是主动口吻、带今天的条目、有防硬套叮嘱', () => {
+test('expText：有货时是主动口吻、带今天的条目、用得上就自然用', () => {
   const t = socialexp.expText(3, T);
-  assert.ok(t.includes('别硬套'), '防硬套的叮嘱');
+  assert.ok(t.includes('自然照着做'), '鼓励用得上的自然用起来');
+  assert.ok(!t.includes('别硬套'), '不再压着不让用');
   assert.ok(t.includes('别跟着踩') || t.includes('先接住'), '带上了库里今天轮到的经验');
 });
 
