@@ -18,6 +18,7 @@ import * as appoint from './appoint.mjs';
 import { tuning } from './tuning.mjs';
 import { jitterDelay, gateJitter } from './jitter.mjs';
 import { decideRate, calmMs, exemptKey } from './rate.mjs';
+import { voiceGate } from './tts.mjs';
 import { pokeFresh, pokeWindowMs, lastRealChatTs } from './poke-fresh.mjs';
 import * as memory from '../memory.mjs';
 import * as perceive from './perceive.mjs';
@@ -359,6 +360,16 @@ async function onMessage(ev) {
   enqueue(peer, { text, ts: Date.now(), name: ev.sender?.card || ev.sender?.nickname || '', fid, imgs }, tuning().gate.debouncePrivateMs); // 好感档案记名字用，多人时不至于一排裸 QQ 号
 }
 
+/** 群聊这批消息里「她该认谁当号主」：不能只看最后一条是谁。
+ *  号主问完、别人接一句话，最后一条就变成别人 → brain.reply 把号主当群友，
+ *  research 等工具被 PUBLIC_TOOLS 砍掉，还会用群聊提示词说「查资料不可用」。 */
+export function replyQqForBatch(batch, peer, fallback, ownerQq) {
+  if (!peer.startsWith('g:')) return fallback;
+  const owner = String(ownerQq || '');
+  const hit = owner && (batch || []).find((b) => b.qq && String(b.qq) === owner);
+  return hit ? hit.qq : fallback;
+}
+
 async function flush(peer = 'owner') {
   const c = conv(peer);
   if (c.busy || !c.queue.length) return;
@@ -385,18 +396,23 @@ async function flush(peer = 'owner') {
     }
     // 这批是不是从头到尾只有一个人在说：自由插嘴她开了口、而且就一个人在说话，好感才记分（几个人混说记谁头上都不公平）
     const solo = batch.every((b) => b.qq) && new Set(batch.map((b) => b.qq)).size === 1;
+    // 群里 2.5 秒内可能攒下好几个人的话：带上 [名字] 一起给她，她才分得清谁问了什么
+    // 提到 try 外：下面的语音闸门也要用它识别「明确点播语音」
+    const joined = peer.startsWith('g:')
+      ? batch.map((b) => `[${b.name || '群友'}] ${b.text}`).join('\n')
+      : batch.map((b) => b.text).join('\n');
     try {
-      // 群里 2.5 秒内可能攒下好几个人的话：带上 [名字] 一起给她，她才分得清谁问了什么
-      const joined = peer.startsWith('g:')
-        ? batch.map((b) => `[${b.name || '群友'}] ${b.text}`).join('\n')
-        : batch.map((b) => b.text).join('\n');
       const cur = batch.flatMap((b) => b.imgs || []).slice(0, 3); // 这批消息自己带的图；一条没带就用最近看过的（「存成表情包」往往隔一句才说）
-      out = await brain.reply(joined, { fids: batch.map((b) => b.fid), imgs: cur.length ? cur : freshImgs(c), model: readConfig().qq.model || undefined, qq: t.qq || c.lastQq || undefined, peer, name: String(batch.at(-1).name || ''), free, solo, batchSize: batch.length });
+      const speakerQq = replyQqForBatch(batch, peer, t.qq || c.lastQq, readConfig().qq.ownerQQ);
+      out = await brain.reply(joined, { fids: batch.map((b) => b.fid), imgs: cur.length ? cur : freshImgs(c), model: readConfig().qq.model || undefined, qq: speakerQq || undefined, peer, name: String(batch.at(-1).name || ''), free, solo, batchSize: batch.length });
     } catch (e) {
       logAction({ kind: 'qq', source: 'auto', ok: false, error: e.message, detail: '想回你的时候脑子卡了' });
       if (!free) await sendText('诶，我脑子卡了一下 qwq 你再说一遍？', undefined, peer); // 自由插嘴没想成就算了，别硬刷存在感
       return;
     }
+    // 语音/文字裁决：代码掷骰子（voiceChance%）+ 每日上限 + 过长/点播判断，退化时把话补回文字，不丢内容
+    // 放在 deliver 前面：闸门改的是 out 本身，后面 412 行的熔断名额判断也跟着用改后的结果
+    out = voiceGate(out, joined);
     await deliver(out, peer);
     if (free && (out?.text || out?.voice || out?.sticker)) { // 她真开口了才记熔断名额（SKIP 不算）
       const G = tuning().gate;

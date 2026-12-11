@@ -49,6 +49,9 @@ const EMPTY = {
   persona: null, // 人设补丁 { at, text, why }：每隔一阵按记忆微调的「最近长出来的样子」
   personaHistory: [], // [{ at, text, why }]，留底可回看
   personaAt: null, // 上次微调是什么时候
+  personaEvidenceIds: [], // ④a 门控：上次人设写入时用过的记忆 id，没新证据就不重排（省无效 token）
+  personaConflicts: [], // ④a 五级门控：conflict 只告警交号主裁决，绝不自动写进补丁
+  personaDrifts: [], // ④a 漂移监控：相邻两版偏移超阈值的留底 [{ at, from, to, drift, text }]
   insightPending: [], // 审核池（mind.insightReview 开着才有）：待号主放行的洞察 [{ at, text, src }]
   updatedAt: null,
 };
@@ -787,6 +790,74 @@ function isMemoryish(text) {
   return nums + videos + bv >= 2;
 }
 
+// ─── ④a：人设变更五级门控（纯规则，不上来就调模型）────────────────
+// 白名单管「什么来源能进」，门控管「这次相对现有人设属于什么变化」——两层正交。
+// 严格按优先级：conflict > boundary_change > new_rule > reinforcement > none。
+// 低优先的重复印证不许靠数量盖过一条真实的冲突/新规则；判不准就按 none 跳过。
+const PERSONA_SPLIT = /[，。；！？、：\n—…,.!?;:]+/;
+const CONFLICT_RE = /(不再|再也不|改成|改成了|原先.{0,12}现在|以前.{0,12}现在|并不是|并非|不是.{0,12}而是|别再|推翻|反过来|跟.{0,8}相反|并不|其实不)/;
+const BOUNDARY_RE = /(只有|仅限|除非|例外|一般来说|一般|通常|大多数|少数|某些|碰到.{0,10}才|遇到.{0,10}才|不只|不仅|除了.{0,12}还|放宽|收窄|分情况|看情况|有时候)/;
+const NOISE_RE = /^(暂无|没有|没有变化|没什么变化|没变|照旧|还是那样|不变|无变化|none|null)$/i;
+
+function personaClauses(text) {
+  return String(text || '').split(PERSONA_SPLIT).map((s) => s.trim()).filter((s) => s.length >= 2);
+}
+/** 中文按二字片段、英文数字按词；判「同一件事」用，跟 memory.mjs 的 grams 同口径 */
+function personaGrams(text) {
+  const out = new Set();
+  const t = String(text || '').toLowerCase();
+  for (const w of t.match(/[a-z0-9]{2,}/g) || []) out.add(w);
+  for (const run of t.match(/[一-鿿]+/g) || []) {
+    if (run.length === 1) out.add(run);
+    for (let i = 0; i < run.length - 1; i++) out.add(run.slice(i, i + 2));
+  }
+  return out;
+}
+const gramOverlap = (a, b) => {
+  if (!a.size || !b.size) return 0;
+  let n = 0;
+  for (const g of a) if (b.has(g)) n++;
+  return n / Math.sqrt(a.size * b.size);
+};
+/** 新 clause 有多少落在旧文本里：1 = 完全是旧话，0 = 全新 */
+const gramCoverage = (a, b) => {
+  if (!a.size) return 1;
+  let n = 0;
+  for (const g of a) if (b.has(g)) n++;
+  return n / a.size;
+};
+
+/**
+ * 给一条「模型说要写进人设的新文本」分类。old 为空 = 第一次沉淀，直接按 new_rule。
+ * 返回 { verdict, reason }；conflict 只落告警，调用方绝不能自动写入。
+ */
+export function classifyPersonaChange(next, old = '') {
+  const text = String(next || '').trim();
+  if (!text || NOISE_RE.test(text)) return { verdict: 'none', reason: '没有新的人设级信息' };
+  const oldText = String(old || '').trim();
+  if (!oldText) return { verdict: 'new_rule', reason: '第一次沉淀稳定倾向' };
+  const ng = personaGrams(text), og = personaGrams(oldText);
+  const shared = gramOverlap(ng, og); // 同一件事才谈得上矛盾/边界，别拿八竿子打不着的两段硬判
+  if (shared >= 0.12 && CONFLICT_RE.test(text)) return { verdict: 'conflict', reason: '新文本与现有人设直接矛盾/取代，交号主裁决' };
+  const novel = personaClauses(text).filter((c) => {
+    const g = personaGrams(c);
+    return g.size >= 3 && gramCoverage(g, og) < 0.75;
+  });
+  if (!novel.length) return { verdict: 'reinforcement', reason: '全文都被旧补丁覆盖，只是重复印证' };
+  if (shared >= 0.12 && BOUNDARY_RE.test(text)) return { verdict: 'boundary_change', reason: '现有规则的适用边界被持久改变' };
+  return { verdict: 'new_rule', reason: '长出了旧补丁没有的稳定倾向' };
+}
+
+/** 相邻两版人设的内容偏移：0 = 旧话原样留着只添新内容，1 = 连短的那版都没了多少重合。
+ *  用「旧版被新版保住多少」而不是「新版有多少新词」——后者会把正常的 new_rule 添一条误报成漂移。 */
+export function personaDrift(from = '', to = '') {
+  const a = personaGrams(from), b = personaGrams(to);
+  if (!a.size || !b.size) return 0;
+  let covered = 0;
+  for (const g of a) if (b.has(g)) covered++;
+  return +(1 - covered / Math.min(a.size, b.size)).toFixed(3);
+}
+
 /**
  * 每隔 personaDays 天（默认两周）看一次「有没有长出新的稳定倾向」。
  *
@@ -822,6 +893,15 @@ export async function maybeEvolvePersona(now = Date.now(), { force = false } = {
     .slice(0, 25);
   if (mine.length < 8) return null; // 记忆还太少，先不急着定性
   const old = m.persona?.text || '';
+  // ④a 门控·前置判重：补丁已经写过、而白名单里没有新记忆 → 连模型都不叫，省掉「反复印证反复重排」的 token。
+  // force 是号主手动净化补丁的逃生口，不受这道闸限制。
+  if (!force && old) {
+    const used = new Set(m.personaEvidenceIds || []);
+    if (!mine.some((e) => !used.has(e.id))) {
+      logAction({ kind: 'mind', source: 'auto', detail: '🧬 人设门控：这批证据上次已用过，没有新东西，跳过重排' });
+      return null;
+    }
+  }
   try {
     const j = await ask(
       '看她有没有长出新的稳定倾向，补进人设补丁。只输出 JSON。',
@@ -864,12 +944,116 @@ ${mine.map((e) => `- ${fence(e.text, 80)}`).join('\n')}
       return null;
     }
     if (old && text === old) return null; // 原样返回，没有真正的新倾向
+    // ④a 五级门控：先定「这次相对现有人设属于什么变化」，再决定能不能写。
+    // 低优先（reinforcement/none）跳过；conflict 只落告警交号主裁决，绝不自动改补丁。
+    const gate = classifyPersonaChange(text, old);
+    if (gate.verdict === 'none' || gate.verdict === 'reinforcement') {
+      logAction({ kind: 'mind', source: 'auto', detail: `🧬 人设门控：${gate.verdict}（${gate.reason}），这次不重排`, meta: { why: gate.reason } });
+      return null;
+    }
     const why = str(j.why, 80);
-    writeMind({ ...readMind(), persona: { at: nowIso(), text, why }, personaHistory: [...m.personaHistory, { at: nowIso(), text, why }].slice(-12) });
-    logAction({ kind: 'mind', source: 'auto', detail: `🧬 人设微调：${text.slice(0, 60)}`, meta: { why } });
+    if (gate.verdict === 'conflict') {
+      const m2 = readMind();
+      const item = { at: nowIso(), text, why, old, reason: gate.reason, evidence: mine.map((e) => e.id) };
+      writeMind({ ...m2, personaConflicts: [...(m2.personaConflicts || []), item].slice(-20) });
+      logAction({ kind: 'mind', source: 'auto', ok: false, detail: `🧬 人设门控：发现冲突，留给号主裁决（${text.slice(0, 40)}）`, meta: { why: gate.reason } });
+      void alert('persona_conflict', `人设补丁撞上旧规则，没自动改：${text.slice(0, 80)}（去面板「她的一天」裁决）`, { log: true });
+      return null;
+    }
+    const at = nowIso();
+    const m2 = readMind();
+    writeMind({
+      ...m2,
+      persona: { at, text, why },
+      personaHistory: [...(m2.personaHistory || []), { at, text, why, gate: gate.verdict }].slice(-12),
+      personaEvidenceIds: mine.map((e) => e.id).slice(-60),
+      personaAt: at,
+    });
+    logAction({ kind: 'mind', source: 'auto', detail: `🧬 人设微调（${gate.verdict}）：${text.slice(0, 60)}`, meta: { why, gate: gate.verdict } });
+    // ④a 漂移监控：拿相邻两版比，超阈值落告警 + 留底，号主可从面板回滚上一版。
+    const prev = (m2.personaHistory || []).at(-1)?.text || '';
+    checkPersonaDrift(prev, text, at);
     if (readConfig().mind.memory) remember(`我（肥鱼）的性子长出来一点：${text}`);
     return text;
   } catch { return null; }
+}
+
+// ─── ④a：漂移监控 / 号主裁决入口 ─────────────────────────────
+/** 相邻两版人设偏移超阈值：只留底 + 告警，不自动回滚、不改模型输入。 */
+export function checkPersonaDrift(from = '', to = '', at = nowIso()) {
+  const threshold = Number(readConfig().mind.personaDriftThreshold ?? 0.6);
+  if (!Number.isFinite(threshold) || threshold <= 0) return null;
+  const drift = personaDrift(from, to);
+  if (drift < threshold) return null;
+  const m = readMind();
+  const item = { at, from: String(from).slice(0, 160), to: String(to).slice(0, 160), drift };
+  writeMind({ ...m, personaDrifts: [...(m.personaDrifts || []), item].slice(-12) });
+  logAction({ kind: 'mind', source: 'auto', ok: false, detail: `🧬 人设漂移告警：相邻两版差 ${(drift * 100).toFixed(0)}%，号主可在面板回滚`, meta: { drift, threshold } });
+  void alert('persona_drift', `人设补丁相邻两版差 ${(drift * 100).toFixed(0)}%（阈值 ${(threshold * 100).toFixed(0)}%），去面板看一眼要不要回滚`, { log: true });
+  return item;
+}
+
+/** 面板「人设治理」只读视图：当前补丁 / 历史逐版偏移 / 待裁决冲突 / 漂移告警。 */
+export function personaGovernance() {
+  const m = readMind();
+  const hist = m.personaHistory || [];
+  const history = hist.map((h, i) => ({
+    i, at: h.at, text: h.text, why: h.why, gate: h.gate || null,
+    driftFromPrev: i ? personaDrift(hist[i - 1]?.text || '', h.text || '') : 0,
+  }));
+  return {
+    current: m.persona || null,
+    history,
+    conflicts: m.personaConflicts || [],
+    drifts: m.personaDrifts || [],
+    threshold: Number(readConfig().mind.personaDriftThreshold ?? 0.6),
+  };
+}
+
+/** 回滚到 personaHistory 里的某一版（追加留底，不抹历史）。 */
+export function rollbackPersona(index) {
+  const m = readMind();
+  const h = (m.personaHistory || [])[Number(index)];
+  if (!h?.text) return null;
+  const prev = m.persona?.text || '';
+  const at = nowIso();
+  const why = `号主回滚到 ${h.at ? h.at.slice(0, 10) : `第 ${Number(index) + 1} 版`}`;
+  writeMind({
+    ...m,
+    persona: { at, text: h.text, why },
+    personaHistory: [...(m.personaHistory || []), { at, text: h.text, why, gate: 'rollback' }].slice(-12),
+    personaAt: at,
+  });
+  logAction({ kind: 'mind', source: 'panel', detail: `🧬 人设回滚：${h.text.slice(0, 60)}`, meta: { index: Number(index) } });
+  checkPersonaDrift(prev, h.text, at);
+  return h.text;
+}
+
+/** 冲突裁决：dismiss = 驳回模型提议（人设不动）；adopt = 号主手动采纳这一版。 */
+export function resolvePersonaConflict(index, adopt = false) {
+  const m = readMind();
+  const list = m.personaConflicts || [];
+  const i = Number(index);
+  const item = list[i];
+  if (!item?.text) return null;
+  const rest = list.filter((_, j) => j !== i);
+  const at = nowIso();
+  if (adopt) {
+    const prev = m.persona?.text || '';
+    writeMind({
+      ...m,
+      personaConflicts: rest,
+      persona: { at, text: item.text, why: item.why || '号主采纳的冲突裁决' },
+      personaHistory: [...(m.personaHistory || []), { at, text: item.text, why: item.why || '号主采纳的冲突裁决', gate: 'conflict_adopted' }].slice(-12),
+      personaAt: at,
+    });
+    logAction({ kind: 'mind', source: 'panel', detail: `🧬 人设冲突裁决：采纳新表述（${item.text.slice(0, 40)}）` });
+    checkPersonaDrift(prev, item.text, at);
+  } else {
+    writeMind({ ...m, personaConflicts: rest });
+    logAction({ kind: 'mind', source: 'panel', detail: '🧬 人设冲突裁决：驳回，旧补丁不动' });
+  }
+  return { adopted: !!adopt, text: item.text };
 }
 
 /** 反思完顺便整理记忆：零碎的合成印象，过了寿命的忘掉 */

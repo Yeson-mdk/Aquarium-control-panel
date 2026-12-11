@@ -55,3 +55,24 @@ test('诊断只留最近 12 次，不无限涨', () => {
   for (let i = 0; i < 15; i++) memory.recall('归因测试_无结果' + i, { touch: false });
   assert.equal(memory.recallTraces().length, 12);
 });
+
+test('④a 记忆冲突检测：同实体高 imp 一正一反只标记不删除，核完可清标记', () => {
+  const a = memory.add({ kind: 'watch', imp: 5, text: '冲突测试：她跟观星者约好一直用广角拍', keys: ['up:冲突UP'], source: 'bilibili' });
+  const b = memory.add({ kind: 'watch', imp: 4, text: '冲突测试：她跟观星者不再用广角拍，改成长焦', keys: ['up:冲突UP'], source: 'bilibili' });
+  const pairs = memory.conflicts();
+  assert.ok(pairs.some((p) => [p.a.id, p.b.id].sort().join('|') === [a.id, b.id].sort().join('|')), '同一 UP 的两条矛盾记忆配成一对');
+  const live = memory.allEntries().filter((e) => e.id === a.id || e.id === b.id);
+  assert.ok(live.every((e) => (e.flags || []).includes('conflict')), '双方都打标记');
+  assert.ok(live.every((e) => !e.dead), '不自动 retire、不自动删');
+  assert.ok(memory.memoryView(50).conflicts.some((p) => p.a.id === a.id || p.b.id === b.id), '面板视图能看到');
+  assert.ok(memory.clearConflict(a.id));
+  assert.equal(memory.conflicts().some((p) => p.a.id === a.id || p.b.id === b.id), false, '号主核完清标记');
+  assert.ok(memory.allEntries().some((e) => e.id === a.id), '正文还在');
+});
+
+test('④a 冲突检测不误报：不同实体、或没有否定词，都不算矛盾', () => {
+  const n = memory.conflicts().length;
+  memory.add({ kind: 'watch', imp: 5, text: '冲突测试二：她喜欢广角拍星空', keys: ['up:另一个UP'] });
+  memory.add({ kind: 'watch', imp: 5, text: '冲突测试二：她喜欢长焦拍星空', keys: ['up:另一个UP'] });
+  assert.equal(memory.conflicts().length, n, '没有「不再/改成」这类否定或取代，不标记');
+});

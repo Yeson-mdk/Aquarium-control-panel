@@ -91,6 +91,8 @@ test('人设补丁：写成了近况流水账（带数字/天气/吃的）就拒
   // 清掉上次的时间戳，模拟又到周期（前面用例已攒够记忆）；沿用「先记时间再干活」口径
   writeFileSync(join(DATA, 'mind.json'), JSON.stringify({ ...mind.readMind(), personaAt: null }));
   const before = mind.readMind().personaHistory.length;
+  // ④a 前置判重要有新证据才叫模型：补一条新记忆，别让门控先拦下（那会测不到 isMemoryish 守卫）
+  memory.add({ kind: 'watch', imp: 3, text: '看了《星空入门》：她又想起要认完整', keys: ['up:观星者'] });
   // 模型又把近况抄进来了：湿度、数字、BV、想吃的——全是记忆，不是性子
   llmQueue.push({ content: JSON.stringify({
     text: '今晚广州阴着湿度74%，上弦月才亮51%，残影378还是想试，半夜馋黄芥末蘸鸡',
@@ -109,6 +111,7 @@ test('人设补丁：净化旧补丁里的近况 + 没长出新的（空 text）
   // 场景一：旧补丁混着数字近况，模型这次净化了（只删不添）→ 应该落库
   writeFileSync(file, JSON.stringify({ ...mind.readMind(), personaAt: null,
     persona: { at: new Date().toISOString(), text: '她嘴甜心软，残影378记着，馋黄芥末蘸鸡', why: '旧' } }));
+  memory.add({ kind: 'watch', imp: 3, text: '看了《认真看一件事》：关键处别糊弄', keys: ['up:观星者'] });
   llmQueue.push({ content: JSON.stringify({ text: '她嘴甜心软，遇事先替别人想一步', why: '净化掉旧补丁里的数字和吃的' }) });
   const t = await mind.maybeEvolvePersona();
   assert.equal(t, '她嘴甜心软，遇事先替别人想一步', '净化后的干净补丁落库');
@@ -118,6 +121,7 @@ test('人设补丁：净化旧补丁里的近况 + 没长出新的（空 text）
   writeFileSync(file, JSON.stringify({ ...mind.readMind(), personaAt: null }));
   const before = mind.readMind().personaHistory.length;
   const keep = mind.readMind().persona.text;
+  memory.add({ kind: 'watch', imp: 3, text: '看了《慢一点也行》：她愿意从头看到尾', keys: ['up:观星者'] });
   llmQueue.push({ content: JSON.stringify({ text: '', why: '暂无' }) });
   assert.equal(await mind.maybeEvolvePersona(), null, '没新的就不写');
   assert.equal(mind.readMind().persona.text, keep, '旧补丁原样保留');
@@ -127,4 +131,56 @@ test('人设补丁：净化旧补丁里的近况 + 没长出新的（空 text）
   llmQueue.push({ content: JSON.stringify({ text: '她遇事先替别人想一步，嘴甜但不怼人', why: 'force 重跑' }) });
   assert.equal(await mind.maybeEvolvePersona(), null, '周期内不 force 不跑');
   assert.equal(await mind.maybeEvolvePersona(Date.now(), { force: true }), '她遇事先替别人想一步，嘴甜但不怼人', 'force 立刻重跑');
+});
+
+test('④a 五级门控：优先级按 conflict > boundary/new > reinforcement > none', () => {
+  const G = mind.classifyPersonaChange;
+  assert.equal(G('她嘴甜心软，遇事先替别人想一步', '她嘴甜心软，遇事先替别人想一步').verdict, 'reinforcement', '逐字照抄 = 重复印证');
+  assert.equal(G('她不再嘴甜，先顾自己', '她嘴甜心软').verdict, 'conflict', '同一件事被否定 = 冲突（最高优先）');
+  assert.equal(G('她遇事先替别人想一步，嘴甜但不怼人', '她嘴甜心软，遇事先替别人想一步').verdict, 'new_rule', '旧补丁原样留 + 新增一条 = 新规则，放行');
+  assert.equal(G('她通常遇事先替别人想一步，生人面前才这样', '她遇事先替别人想一步').verdict, 'boundary_change', '适用边界变化，高优先');
+  assert.equal(G('', '她嘴甜心软').verdict, 'none', '空文本 = 没有人设级信息');
+  assert.equal(G('没有变化', '她嘴甜心软').verdict, 'none', '占位话也算 none');
+  assert.equal(G('第一次沉淀的稳定倾向', '').verdict, 'new_rule', '首版照常写入');
+});
+
+test('④a 门控：conflict 落待裁决队列，不自动改人设；号主可驳回', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { DATA } = await import('./_env.mjs');
+  const old = '她嘴甜心软，遇事先替别人想一步，嘴甜但不怼人';
+  writeFileSync(join(DATA, 'mind.json'), JSON.stringify({ ...mind.readMind(), personaAt: null, personaConflicts: [],
+    persona: { at: new Date().toISOString(), text: old, why: '旧版' } }));
+  memory.add({ kind: 'self', imp: 4, text: '她这两天改成先顾自己了' });
+  llmQueue.push({ content: JSON.stringify({ text: '她不再替别人想一步，先顾自己', why: '连续几天都这样' }) });
+  assert.equal(await mind.maybeEvolvePersona(), null, '冲突版不写入');
+  assert.equal(mind.readMind().persona.text, old, '旧补丁一字不动');
+  assert.equal(mind.readMind().personaConflicts.length, 1, '落待裁决');
+  assert.equal(mind.resolvePersonaConflict(0, false).adopted, false);
+  assert.equal(mind.readMind().personaConflicts.length, 0, '驳回后清空');
+  assert.equal(mind.readMind().persona.text, old, '驳回不改补丁');
+});
+
+test('④a 漂移监控：相邻版偏移超阈值告警留底，号主能回滚', async () => {
+  store.writeConfig({ mind: { personaDays: 14, personaDriftThreshold: 0.5 } });
+  const before = mind.readMind().personaDrifts.length;
+  const hit = mind.checkPersonaDrift('她嘴甜心软', '她从此遇事先绕开，不再替人考虑，独来独往', new Date().toISOString());
+  assert.ok(hit && hit.drift > 0.5, '大改判成漂移');
+  assert.equal(mind.readMind().personaDrifts.length, before + 1, '留了底');
+  assert.equal(mind.checkPersonaDrift('她嘴甜心软', '她嘴甜心软，遇事先替别人想一步'), null, '小改不报警');
+
+  const { writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { DATA } = await import('./_env.mjs');
+  const at = new Date().toISOString();
+  writeFileSync(join(DATA, 'mind.json'), JSON.stringify({ ...mind.readMind(),
+    personaAt: null,
+    persona: { at, text: '新版', why: '新' },
+    personaHistory: [{ at, text: '她嘴甜心软', why: '旧版' }, { at, text: '新版', why: '新' }] }));
+  assert.equal(mind.rollbackPersona(0), '她嘴甜心软');
+  assert.equal(mind.readMind().persona.text, '她嘴甜心软', '回滚生效');
+  assert.equal(mind.readMind().personaHistory.length, 3, '回滚也留底，不抹历史');
+  const gov = mind.personaGovernance();
+  assert.equal(gov.history.length, 3);
+  assert.equal(gov.history[1].gate, null);
 });

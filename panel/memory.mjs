@@ -114,6 +114,29 @@ function backfill() {
     }));
 }
 
+// ─── ④a：记忆冲突检测（三域通用，规则级，只标记不自动删）──────────────
+// 同一实体（共享 up:/uid:/bv:/person:/npc:/place: 钥匙，或主题足够像）的两条高 imp 活记忆，
+// 一条否定/取代另一条时，双方打 conflict 标记交号主核；不靠小镇实体表，也不改召回打分。
+const ENTITY_KEY_RE = /^(up|uid|bv|person|npc|place|entity):/;
+const CONTRADICTION_RE = /(不再|再也不|并不是|并非|不是.{0,10}而是|从不|从来不|取消了|退了|换成了|改成了|而不是|反而|其实不|根本没有|没再|没了)/;
+
+function sameEntity(a, b) {
+  const ka = (a.keys || []).filter((k) => ENTITY_KEY_RE.test(k));
+  const kb = (b.keys || []).filter((k) => ENTITY_KEY_RE.test(k));
+  return ka.some((k) => kb.includes(k));
+}
+
+/** 只认「同一件事 + 一根否定/取代」；光是关键词像但没否定，绝不误报 */
+function isConflictPair(a, b) {
+  if (a.dead || b.dead || a.imp < 4 || b.imp < 4) return false;
+  const sim = overlap(grams(a.text), grams(b.text));
+  if (!sameEntity(a, b) && sim < 0.4) return false; // 没共享实体钥匙时，主题要足够像才敢判同一件事
+  const na = CONTRADICTION_RE.test(String(a.text || ''));
+  const nb = CONTRADICTION_RE.test(String(b.text || ''));
+  if (na === nb) return false; // 两边都否定或都不否定，就不是「一条推翻另一条」
+  return sameEntity(a, b) || sim >= 0.4;
+}
+
 function entry({ ts = nowIso(), kind, text, keys = [], imp = 3, src, domain, source }) {
   const e = {
     id: `${Date.parse(ts).toString(36)}${Math.random().toString(36).slice(2, 6)}`,
@@ -156,11 +179,28 @@ export function setImportantHook(fn) { importantHook = typeof fn === 'function' 
 export function add(x) {
   if (!x?.text || looksInjected(x.text)) return null;
   const e = entry(x);
+  let clashed = null;
   withLock(() => {
     const all = load();
+    // ④a 冲突检测：在落库前比一遍，命中的双方都打标记（错了还能人工核/retire，绝不静默删）
+    for (const old of all) {
+      if (old.id === e.id || (e.conflictWith || []).includes(old.id)) continue;
+      if (!isConflictPair(e, old)) continue;
+      const at = nowIso();
+      e.flags = [...new Set([...(e.flags || []), 'conflict'])];
+      e.conflictWith = [...new Set([...(e.conflictWith || []), old.id])].slice(-8);
+      e.conflictAt = at;
+      old.flags = [...new Set([...(old.flags || []), 'conflict'])];
+      old.conflictWith = [...new Set([...(old.conflictWith || []), e.id])].slice(-8);
+      old.conflictAt = at;
+      clashed = { id: old.id, text: String(old.text || '').slice(0, 60) };
+    }
     all.push(e);
     save(all);
   });
+  if (clashed) {
+    logAction({ kind: 'memory', source: 'auto', ok: false, detail: `⚠️ 记忆冲突待核：新记忆与「${clashed.text}」说法相反（不自动删，去面板核对）`, meta: { newId: e.id, oldId: clashed.id } });
+  }
   embedAside(e.id, e.text); // 落库后再打向量，add 的同步签名和返回值都不变
   // 火-and-forget：钩子失败不能影响记忆落库；只在外来大事（hook:true 且 imp≥4）时触发
   if (x.hook === true && e.imp >= 4 && importantHook) {
@@ -349,6 +389,51 @@ export function recallText(query, opts) {
 /** 全部活记忆的只读快照（面板删除清单/审计用，别改返回值） */
 export function allEntries() { return load().map((e) => ({ ...e })); }
 
+/** ④a 冲突配对清单：一对只出一条，给面板「待核」用；不改召回、不改记忆正文 */
+export function conflicts(n = 20) {
+  const live = load().filter((e) => !e.dead && (e.flags || []).includes('conflict'));
+  const byId = new Map(live.map((e) => [e.id, e]));
+  const seen = new Set();
+  const out = [];
+  for (const e of live) {
+    for (const id of e.conflictWith || []) {
+      const other = byId.get(id);
+      if (!other) continue;
+      const key = [e.id, id].sort().join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        at: e.conflictAt || other.conflictAt || e.ts,
+        a: { id: e.id, ts: e.ts, kind: e.kind, imp: e.imp, text: String(e.text || '').slice(0, 120), keys: e.keys || [], domain: e.domain || null },
+        b: { id: other.id, ts: other.ts, kind: other.kind, imp: other.imp, text: String(other.text || '').slice(0, 120), keys: other.keys || [], domain: other.domain || null },
+      });
+    }
+  }
+  return out.sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, n);
+}
+
+/** 号主核完一条：清掉这对的 conflict 标记（正文不动，该 retire 的仍走 retire） */
+export function clearConflict(id) {
+  return withLock(() => {
+    const all = load();
+    const e = all.find((x) => x.id === id);
+    if (!e) return false;
+    e.flags = (e.flags || []).filter((f) => f !== 'conflict');
+    e.conflictWith = [];
+    delete e.conflictAt;
+    for (const o of all) {
+      if (!(o.conflictWith || []).includes(id)) continue;
+      o.conflictWith = o.conflictWith.filter((x) => x !== id);
+      if (!o.conflictWith.length) {
+        o.flags = (o.flags || []).filter((f) => f !== 'conflict');
+        delete o.conflictAt;
+      }
+    }
+    save(all);
+    return true;
+  });
+}
+
 export function memoryView(n = 30) {
   const all = load();
   const live = all.filter((e) => !e.dead); // dead = 被推翻的洞察，不进给模型看的任何一路
@@ -375,6 +460,7 @@ export function memoryView(n = 30) {
     insights: live.filter((e) => e.kind === 'self').slice(-n).reverse(),
     retiredInsights: all.filter((e) => e.kind === 'self' && e.dead).slice(-n).reverse(),
     archive: memdb.stats(), // 淡忘档案：被合并 / 遗忘的原文都留在里面
+    conflicts: conflicts(), // ④a：同一实体说法相反的待核配对（只读，召回不受影响）
   };
 }
 

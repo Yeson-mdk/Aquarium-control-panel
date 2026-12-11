@@ -174,6 +174,7 @@ export const DEFAULT_CONFIG = {
     impulse: true, // 刷到特别想分享的，号主一小时内说过话就主动发一句（每天最多 1 次）
     reflectHour: 22, // 几点以后做当天的反思
     personaDays: 14, // 每隔多少天按她的记忆微调一次人设补丁（0 关；只依据 B站 生活和跟号主的私聊，公共模式不进）
+    personaDriftThreshold: 0.6, // ④a 漂移监控：相邻两版人设的新内容占比超过它就告警（0~1，越高越迟钝；只告警不自动改）
     subtitles: true, // 认真看了的视频读一下字幕（CC 或 B站 AI 字幕），独白照着她真看到的内容说
   },
   // 她的窗（sky.mjs）：此刻真的天 —— 日照、月相、天气，喂给她的内心。place 填城市名，保存时查成经纬度和区域编码
@@ -250,7 +251,12 @@ audience: 'owner', // 'owner' = 只跟号主聊；'public' = 好友私聊都聊 
     groupAt: true, // 公共模式：群里被@了就回（关掉＝@了也不吭声，群里只看不说）
     groupFree: false, // 公共模式：没被@也让模型自己看要不要插嘴（频率完全由她定，热闹群里每批都会想一遍、费 token）
     reviewModel: '', // 插嘴打分 review 档的仲裁模型（如 deepseek-chat）：填了才启用，把拿不准的消息再让模型筛一道；空 = review 照旧直接进池
-    ttsVoice: '', // 她的嗓音：微软 edge-tts 音色名（面板「她的嗓音」下拉选），空 = 按人设默认（Meijia/Flo/Eddy 各有各的）
+    ttsVoice: '', // 微软嗓音：edge-tts 音色名（面板下拉选），空 = 按人设默认；降级到微软时也用它
+    ttsProvider: 'edge', // 语音提供商：edge = 微软（默认、零成本）；breeze = BreezeBlue 专属飞鱼声线（要 Key，Key 只在 secrets.json）
+    ttsVoiceId: 'voc_8yud7hz7c9q2', // BreezeBlue 音色：大肥鱼·迷糊版（正式 voc_ ID）
+    ttsVoiceChance: 30, // 回复里发语音的概率（%）：30 = 大约三成回语音，其余打字；明确点名要听时不受此限
+    ttsDailyLimit: 30, // 一天最多发几条语音（防额度烧穿），0 = 不限
+    ttsMaxChars: 140, // 超过这么长就只打字、不发语音（长句语音聒噪且费额度）
     // 聊天模型独立：默认 DeepSeek（主模型默认就是 DeepSeek 官方），网关/Key 都能单独改。
     // 网关留空 = 沿用主模型网关；Key 留空 = 沿用主模型 Key。老配置不用改就能继续跑。
     modelBaseUrl: '',

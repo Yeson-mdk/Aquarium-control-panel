@@ -87,6 +87,24 @@ test('scanForAppointments：指向她的约定被认出落库；不指向她的�
   assert.ok(aps[0].dueAt > NOW, 'dueAt 在未来');
 });
 
+test('scanForAppointments：抽取 prompt 带指向性约束——群友互相安排在 prompt 里被明确排除，但没叫昵称的仍要抽（2026-12-11）', async () => {
+  llmQueue.length = 0; llmCalls.length = 0; cleanChat();
+  seedChat('g:9055', Array.from({ length: 6 }, (_, i) => ({ name: '听风', text: `鲸鲸晚上9点第${i + 1}句` })));
+  llmQueue.push({ content: JSON.stringify({ appointments: [], stops: [] }) });
+  await appoint.scanForAppointments({ now: NOW });
+  assert.ok(llmCalls.length > 0, '触发了抽取');
+  const sys = String(llmCalls.at(-1).messages[0].content || '');
+  const usr = String(llmCalls.at(-1).messages[1].content || '');
+  assert.match(sys, /明确安排/, 'system：只抽安排"你"的');
+  assert.match(sys, /群友之间互相安排的事一律不抽/, 'system：群友互相的事明确排除');
+  assert.match(sys, /@ 的对象是谁/, 'system：要看清 @ 的是不是她');
+  assert.match(usr, /对方 @ 了别人.*不抽/, 'user：@ 了别人不抽');
+  assert.match(usr, /转述别人之间的私聊.*不算/, 'user：转述别人的私聊不算');
+  // 防矫枉过正：原来「没叫昵称也得认」的放宽口径必须还在
+  assert.match(sys, /没叫昵称.*仍要抽/, 'system：没叫昵称但明确请她的仍要抽');
+  assert.match(usr, /没叫你名字但明显是请你帮忙的要抽/, 'user：别只认昵称');
+});
+
 test('scanForAppointments：坏 JSON 不炸、不落垃圾约定', async () => {
   llmQueue.length = 0; llmCalls.length = 0; cleanChat();
   seedChat('g:9007', Array.from({ length: 6 }, (_, i) => ({ name: '某人', text: `鲸鲸第${i + 1}句` })));

@@ -36,6 +36,7 @@ import * as health from './health.mjs';
 import * as qq from './qq/index.mjs';
 import * as groups from './group-names.mjs';
 import * as owner from './qq/owner.mjs';
+import { ttsView } from './qq/tts.mjs';
 import { installProcessGuard } from './guard.mjs';
 import { openAsHer } from './browser.mjs';
 import {
@@ -102,6 +103,8 @@ function autopilotView() {
     hasEmbedKey: !!(readSecrets().embeddingApiKey || readSecrets().modelscopeToken),
     embeddingUrl: llm.embedUrl(),
     hasAmapKey: !!readSecrets().amapKey,
+    hasBreezeKey: !!String(readSecrets().breezeApiKey || '').trim(), // 只回布尔，Key 不进页面
+    tts: ttsView(), // 当前语音配置（provider/概率/上限/降级记录），不含 Key
     coinLock: bili.coinLock(),
     social: social.socialView(),
     blocks: Object.entries(readBlocks()).map(([kind, b]) => ({ kind, name: ACTION_NAMES[kind] || kind, ...b })),
@@ -331,10 +334,13 @@ const routes = {
   // 自动养号
   'GET /api/autopilot': async () => autopilotView(),
   'POST /api/autopilot/config': async (_q, b) => {
-    const { llmApiKey, qqModelApiKey, qqAppId, qqAppSecret, qqOpenId, onebotToken, modelscopeToken, embeddingApiKey, amapKey, worldxToken, ...patch } = b;
+    const { llmApiKey, qqModelApiKey, qqAppId, qqAppSecret, qqOpenId, onebotToken, modelscopeToken, embeddingApiKey, amapKey, worldxToken, breezeApiKey, ...patch } = b;
     if (typeof modelscopeToken === 'string' && modelscopeToken.trim()) writeSecrets({ modelscopeToken: modelscopeToken.trim() });
     if (typeof embeddingApiKey === 'string' && embeddingApiKey.trim()) writeSecrets({ embeddingApiKey: embeddingApiKey.trim() }); // 向量专用密钥，只存本机，留空不改
     if (typeof amapKey === 'string' && amapKey.trim()) writeSecrets({ amapKey: amapKey.trim() }); // 高德 Key（天气 + 经纬度），只存本机 secrets.json，留空不改
+    // BreezeBlue Key：留空不改（password 框不回显），只存本机 secrets.json，不进 config/页面
+    const breezeKeyUpdate = secretUpdate(breezeApiKey);
+    if (breezeKeyUpdate) writeSecrets({ breezeApiKey: breezeKeyUpdate });
     if (typeof llmApiKey === 'string') writeSecrets({ llmApiKey: llmApiKey.trim() });
     // 聊天专用 Key：留空不改（password 框不回显已存值，空串是「没动」不是「清空」）。
     // 老逻辑把空串也写进去，导致每次保存/测试都把已存 Key 抹掉。要回退主模型 Key，去 secrets.json 删这一项。
@@ -645,6 +651,19 @@ const routes = {
   },
   // 她的内心
   'GET /api/mind': async () => mind.dayViewWithSky(),
+  // ④a 人设治理：五级门控的冲突裁决 + 漂移回滚（只读视图随 /api/mind 的 mind 字段一起给）
+  'POST /api/mind/persona/conflict': async (_q, b) => {
+    const r = mind.resolvePersonaConflict(Number(b.i), !!b.adopt);
+    if (!r) throw new Error('没这条待裁决的冲突');
+    return { governance: mind.personaGovernance(), mind: mind.readMind() };
+  },
+  'POST /api/mind/persona/rollback': async (_q, b) => {
+    const text = mind.rollbackPersona(Number(b.i));
+    if (!text) throw new Error('没这一版人设可回滚');
+    return { governance: mind.personaGovernance(), mind: mind.readMind() };
+  },
+  // ④a 记忆冲突：只清标记，正文照旧（真要推翻洞察走 memory.retire 或面板删除）
+  'POST /api/memory/conflict/clear': async (_q, b) => ({ ok: memory.clearConflict(String(b.id || '')), ...memory.memoryView(50) }),
   // 她的记忆流：记错了的可以删
   'POST /api/memory/delete': async (_q, b) => ({ ok: memory.remove(String(b.id || '')), ...memory.memoryView(50) }),
   'POST /api/memory/update': async (_q, b) => {
@@ -713,11 +732,20 @@ const routes = {
   'POST /api/qq/import-dsh': async () => ({ ...(await owner.importDsh()), ...qq.status() }),
   'POST /api/qq/fact/delete': async (_q, b) => { owner.removeFact(String(b.id || '')); return qq.status(); },
   'POST /api/qq/fact/update': async (_q, b) => { owner.updateFact(String(b.id || ''), String(b.text || '')); return qq.status(); },
-  // 试听嗓音：面板「她的嗓音」旁边点一下，用 edge-tts 合成一句现场放（voice 传微软音色 id，空 = 默认）
+  // 试听嗓音：面板「她的嗓音」旁边点一下，走统一出口合成一句现场放。
+  // text 可传（测试句），voice 传微软音色 id（降级时用，空 = 默认）；provider 按配置走，不在此覆盖，
+  // 保证试听听到的就是她线上真正会用的声线和降级链。
   'POST /api/qq/voice-test': async (_q, b) => {
-    const { edgeTtsMp3 } = await import('./qq/etts.mjs');
-    const buf = await edgeTtsMp3(String(b.text || '你好呀，我是蓝色大肥鱼，听听我的新声音～'), b.voice || '');
-    return { audio: buf.toString('base64') };
+    const { ttsMp3 } = await import('./qq/tts.mjs');
+    const text = String(b.text || '你好呀，我是蓝色大肥鱼，听听我的新声音～');
+    const { buf, provider, fellBack } = await ttsMp3(text, b.voice || '');
+    return { audio: buf.toString('base64'), provider, fellBack };
+  },
+  // 语音诊断：当前用谁、概率/上限、降级了几次（只回布尔和统计，不回 Key）
+  'GET /api/qq/tts-status': async () => {
+    const { ttsView } = await import('./qq/tts.mjs');
+    const s = readState();
+    return { ...ttsView(), hasBreezeKey: !!String(readSecrets().breezeApiKey || '').trim(), fallback: Array.isArray(s.ttsFallback) ? s.ttsFallback.slice(0, 10) : [] };
   },
 
   // 日记

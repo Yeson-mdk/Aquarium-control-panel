@@ -1,0 +1,88 @@
+import './_env.mjs';
+import { DATA } from './_env.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+const tts = await import('../qq/tts.mjs');
+const { writeConfig, writeState, readState } = await import('../store.mjs');
+
+const CFG = join(DATA, 'config.json');
+const STATE = join(DATA, 'state.json');
+const reset = (cfg = {}, state = {}) => {
+  writeConfig({ qq: { ttsProvider: 'edge', ttsVoiceChance: 100, ttsDailyLimit: 0, ttsMaxChars: 140, ...cfg } });
+  writeState({ ...readState(), voiceDaily: undefined, ttsFallback: undefined, ...state });
+};
+
+test('isExplicitVoice：只有明确点名要听才算，普通聊天不算', () => {
+  assert.equal(tts.isExplicitVoice('说句话听听'), true);
+  assert.equal(tts.isExplicitVoice('发段语音呗'), true);
+  assert.equal(tts.isExplicitVoice('你用语音说'), true);
+  assert.equal(tts.isExplicitVoice('今天吃了吗'), false);
+  assert.equal(tts.isExplicitVoice(''), false);
+});
+
+test('voiceGate：概率中签发语音、未中签退化成文字（不丢话）', () => {
+  reset({ ttsVoiceChance: 50 }); // 0.1 → 中签；0.9 → 未中签
+  const out = { text: '我才没有偷懒呢', voice: { text: '我才没有偷懒呢', voice: 'Meijia' } };
+  const yes = tts.voiceGate(out, '', () => 0.1);
+  assert.ok(yes.voice, '中签保留语音');
+  assert.equal(yes.voice.text, '我才没有偷懒呢');
+
+  const no = tts.voiceGate(out, '', () => 0.9);
+  assert.equal(no.voice, null, '未中签去掉语音');
+  assert.match(no.text, /偷懒/, '语音内容补回文字，消息不丢');
+});
+
+test('voiceGate：明确点播绕过概率，且把内容并进语音', () => {
+  reset({ ttsVoiceChance: 0 }); // 概率 0，正常绝不会发
+  const out = { text: '', voice: { text: '晚安呀', voice: 'Meijia' } };
+  const r = tts.voiceGate(out, '说句话听听', () => 0.99);
+  assert.ok(r.voice, '点播时无视概率');
+  assert.equal(r.voice.text, '晚安呀');
+});
+
+test('voiceGate：超过字数上限 / 每日上限时退化成文字', () => {
+  reset({ ttsMaxChars: 10 });
+  const long = { text: '', voice: { text: '这是一段长得不得了的语音台词'.repeat(3), voice: 'Meijia' } };
+  assert.equal(tts.voiceGate(long, '', () => 0).voice, null, '超长退文字');
+  assert.match(tts.voiceGate(long, '', () => 0).text, /长得不得了/, '超长也把话留下');
+
+  reset({ ttsDailyLimit: 1 }, { voiceDaily: { date: new Date().toLocaleDateString('sv-SE'), count: 1 } });
+  const short = { text: '', voice: { text: '再来一句', voice: 'Meijia' } };
+  assert.equal(tts.voiceGate(short, '', () => 0).voice, null, '到上限退文字');
+});
+
+test('voiceGate：正在唱歌时不抢发语音', () => {
+  reset();
+  const out = { text: '唱啦', voice: { text: '唱啦', voice: 'Meijia' }, singingTask: { song: 'x' } };
+  const r = tts.voiceGate(out, '', () => 0);
+  assert.equal(r.voice, null, '唱歌时语音被摘掉');
+  assert.equal(r.text, '唱啦', '文字保留给 singThenSay');
+});
+
+test('voiceGate：每发一条语音 +1 计数（按本地日期）', () => {
+  reset({ ttsVoiceChance: 100 });
+  const out = { text: '', voice: { text: '一句', voice: 'Meijia' } };
+  tts.voiceGate(out, '', () => 0);
+  assert.equal(readState().voiceDaily.count, 1);
+  tts.voiceGate(out, '', () => 0);
+  assert.equal(readState().voiceDaily.count, 2);
+});
+
+test('voiceGate：没有语音候选就原样返回（模型没打算发就打字）', () => {
+  reset();
+  const out = { text: '普通回复', voice: null };
+  const r = tts.voiceGate(out, '', () => 0);
+  assert.deepEqual(r, out);
+});
+
+test('ttsView：回传配置但不回传 Key', () => {
+  reset({ ttsProvider: 'breeze', ttsVoiceId: 'voc_test', ttsVoiceChance: 45 });
+  const v = tts.ttsView();
+  assert.equal(v.provider, 'breeze');
+  assert.equal(v.breezeVoiceId, 'voc_test');
+  assert.equal(v.voiceChance, 45);
+  assert.ok(!JSON.stringify(v).includes('breezeApiKey'), '视图里没有 Key 字段');
+});

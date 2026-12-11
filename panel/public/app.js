@@ -304,15 +304,42 @@ async function renderDay(el) {
   const lines = [...d.thoughts.map((t) => ({ ts: t.ts, html: `<b>《${esc(t.title)}》</b>${t.dug ? ' <span class="chip">顺藤摸瓜</span>' : ''}${t.heard ? `<div class="small muted">🎧 ${esc(t.heard)}${t.up ? ` · UP：${esc(t.up)}` : ''}</div>` : ''}<div class="thought">💭 ${esc(t.thought)} <span class="muted">${'♥'.repeat(t.score || 0)}</span></div>`, bvid: t.bvid })),
     ...d.moments.filter((x) => x.kind !== 'dig').map((x) => ({ ts: x.ts, html: esc(x.detail) }))].sort((a, b) => (a.ts < b.ts ? -1 : 1));
   const last = m.selfHistory[m.selfHistory.length - 1];
+  // ④a 人设治理：conflict 只在这里交号主裁决；漂移超阈值在这里回滚。只读视图随 /api/mind 一起回来。
+  const conflicts = m.personaConflicts || [];
+  const drifts = m.personaDrifts || [];
+  const hist = (m.personaHistory || []).map((h, i) => ({ ...h, i })); // 面板只拿到原始 mind，补上回滚用的序号
+  const govHtml = (conflicts.length || drifts.length || hist.length > 1) ? `<details style="margin-top:10px">
+    <summary class="small">🧬 人设治理<span class="muted"> · 待裁决 ${conflicts.length} · 漂移告警 ${drifts.length} · 历史 ${hist.length} 版</span></summary>
+    <div class="small" style="margin-top:8px">
+      ${m.persona?.text ? `<div class="muted">现补丁：${esc(String(m.persona.text).slice(0, 120))}</div>` : ''}
+      ${conflicts.length ? `<div style="margin-top:6px"><b>待裁决的冲突</b>（模型提议没自动写）：${conflicts.map((c, i) => `<div style="margin-top:4px;padding:6px 8px;border:1px solid var(--line);border-radius:8px">
+        <div>${esc(String(c.text || '').slice(0, 140))}</div><div class="muted">${esc(c.reason || '')} · ${hm(c.at)}</div>
+        <div style="margin-top:4px;display:flex;gap:6px"><button class="btn sm ghost" data-gov-conflict="${i}" data-adopt="1">采纳这版</button><button class="btn sm ghost" data-gov-conflict="${i}" data-adopt="0">驳回</button></div></div>`).join('')}</div>` : ''}
+      ${drifts.length ? `<div style="margin-top:6px"><b>漂移告警</b>${drifts.slice(-5).reverse().map((x) => `<div class="muted">${hm(x.at)} · 相邻两版差 ${Math.round((x.drift || 0) * 100)}%</div>`).join('')}</div>` : ''}
+      ${hist.length > 1 ? `<div style="margin-top:6px"><b>回滚到</b> ${hist.slice(-6, -1).reverse().map((h) => `<button class="btn sm ghost" data-gov-rollback="${h.i}" title="${esc(h.at || '')}">${esc(h.at ? h.at.slice(5, 10) : '第' + (h.i + 1) + '版')}</button>`).join(' ')}</div>` : ''}
+    </div></details>` : '';
   el.innerHTML = `<div class="card-h"><h2>🐟 她的一天</h2><span class="small muted">${m.updatedAt ? '更新于 ' + hm(m.updatedAt) : ''}</span></div>
     ${d.sky ? `<div class="small muted" style="margin-bottom:8px">🪟 ${esc(d.sky)}</div>` : ''}
     <div class="mind-state">${state || '<span class="muted">还没刷过，心里空空的</span>'}</div>${grown}
     ${lines.length ? `<ul class="tl compact" style="margin-top:10px">${lines.map((l) => `<li ${l.bvid ? `data-bvid="${esc(l.bvid)}" style="cursor:pointer"` : ''}><div class="time num">${hm(l.ts)}</div><div class="ico">•</div><div class="body">${l.html}</div></li>`).join('')}</ul>` : '<div class="empty">今天还没有心里话</div>'}
     ${m.self ? `<details style="margin-top:10px"><summary class="small">最近的她${last?.changed ? ` · ${esc(last.date)}：${esc(last.changed)}` : ''}</summary><p class="small">${esc(m.self)}</p>
       ${m.selfHistory.length > 1 ? `<div class="small muted">${m.selfHistory.slice(-8, -1).reverse().map((h) => `${esc(h.date)}${h.changed ? '：' + esc(h.changed) : ''}`).join('<br>')}</div>` : ''}</details>` : ''}
+    ${govHtml}
     ${d.lingo?.length ? `<div class="small" style="margin-top:8px"><span class="k">学会的说法</span> ${d.lingo.map((w) => `<span class="chip" title="${esc(w.meaning)}${w.example ? '\n例：' + esc(w.example) : ''}\n${esc(w.at)} 学会，碰到过 ${w.n} 次">${esc(w.phrase)}</span>`).join(' ')}</div>` : ''}
     <a href="#/memory" style="display:flex;align-items:center;gap:8px;margin-top:10px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card2);text-decoration:none;color:inherit">
       <span>🧠 她的记忆</span><span class="muted">在记 ${(d.memory?.total || 0) - (d.memory?.gistCount || 0)} · 印象 ${d.memory?.gistCount || 0} · 淡忘档案 ${d.memory?.archive?.rows || 0}</span><span class="spacer"></span><span class="muted">去记忆页 →</span></a>`;
+  el.querySelectorAll('[data-gov-conflict]').forEach((btn) => {
+    btn.onclick = () => busy(btn, async () => {
+      await api('/api/mind/persona/conflict', { i: Number(btn.dataset.govConflict), adopt: btn.dataset.adopt === '1' });
+      await renderDay(el);
+    });
+  });
+  el.querySelectorAll('[data-gov-rollback]').forEach((btn) => {
+    btn.onclick = () => busy(btn, async () => {
+      await api('/api/mind/persona/rollback', { i: Number(btn.dataset.govRollback) });
+      await renderDay(el);
+    });
+  });
 }
 
 // 记忆分三层展示：印象（她概括的）/ 在记（还记得的零碎）/ 淡忘档案（忘了但搜得回来）
@@ -437,7 +464,15 @@ function renderMemories(box, mem) {
     <p class="mem-hint mem-hint-block">忘掉的不会自己想起来，但原文一直留在档案里，搜得到。</p>
     <div class="mem-search"><input id="memArchQ" placeholder="翻淡忘档案：忘掉的原文还在，搜得回来"><button class="btn sm" id="memArch">翻一翻</button></div><div id="memArchOut"></div>`;
 
-  box.innerHTML = `<div class="seg mem-subseg" id="memSubSeg"><button data-v="days" class="${S.memSub === 'days' ? 'on' : ''}">日子（${days.length}）</button><button data-v="world" class="${S.memSub === 'world' ? 'on' : ''}">小世界（${worldAll.length}）</button><button data-v="ideas" class="${S.memSub === 'ideas' ? 'on' : ''}">想法（${ideas.length + retired.length}）</button><button data-v="gist" class="${S.memSub === 'gist' ? 'on' : ''}">印象·日结（${gists.length}）</button><button data-v="arch" class="${S.memSub === 'arch' ? 'on' : ''}">档案（${mem.archive?.rows || 0}）</button></div>
+  const conflictPairs = mem?.conflicts || [];
+  const conflictHtml = conflictPairs.length ? `<section class="mem-group" style="margin-bottom:10px">${memGroupHead('⚠️ 说法相反的记忆（待核）', conflictPairs.length, '只标记，不自动删；核完点「已核」清标记，真错了用改/删或 retire')}
+    <ul class="mem-list">${conflictPairs.map((p) => `<li class="mem-entry">
+      <span class="mem-entry-ico">⚠️</span><div class="mem-entry-body">
+        <div class="mem-entry-text">A：${esc(p.a.text)}</div>
+        <div class="mem-entry-text">B：${esc(p.b.text)}</div>
+        <div class="mem-meta">${ago(p.at)} · 重要 ${p.a.imp}/5 · ${p.b.imp}/5</div></div>
+      <span class="mem-entry-act"><button class="btn sm ghost" data-conflict-clear="${esc(p.a.id)}" title="核完了，清掉这对标记">已核</button></span></li>`).join('')}</ul></section>` : '';
+  box.innerHTML = conflictHtml + `<div class="seg mem-subseg" id="memSubSeg"><button data-v="days" class="${S.memSub === 'days' ? 'on' : ''}">日子（${days.length}）</button><button data-v="world" class="${S.memSub === 'world' ? 'on' : ''}">小世界（${worldAll.length}）</button><button data-v="ideas" class="${S.memSub === 'ideas' ? 'on' : ''}">想法（${ideas.length + retired.length}）</button><button data-v="gist" class="${S.memSub === 'gist' ? 'on' : ''}">印象·日结（${gists.length}）</button><button data-v="arch" class="${S.memSub === 'arch' ? 'on' : ''}">档案（${mem.archive?.rows || 0}）</button></div>
     <div class="mem-pane">${S.memSub === 'days' ? daysHtml : S.memSub === 'world' ? worldHtml : S.memSub === 'ideas' ? ideasHtml : S.memSub === 'gist' ? gistHtml : archHtml}</div>`;
   $$('#memSubSeg button', box).forEach((b) => (b.onclick = () => { S.memSub = b.dataset.v; renderMemories(box, mem); }));
   const dayPick = $('#memDayPick', box); // 只在「日子」子标签里
@@ -484,6 +519,8 @@ function renderMemories(box, mem) {
     }
     const dl = hit('[data-memdel]');
     if (dl) { busy(dl, async () => { renderMemories(box, await api('/api/memory/delete', { id: dl.dataset.memdel })); }); return; }
+    const cc = hit('[data-conflict-clear]');
+    if (cc) { busy(cc, async () => { renderMemories(box, await api('/api/memory/conflict/clear', { id: cc.dataset.conflictClear })); toast('标记清了，正文没动'); }); return; }
     const ok = hit('[data-insok]');
     if (ok) { busy(ok, async () => { renderMemories(box, await api('/api/memory/insight/approve', { i: Number(ok.dataset.insok) })); toast('放行了，进她的记忆流'); }); return; }
     const no = hit('[data-insno]');
@@ -1181,13 +1218,13 @@ async function pageAutopilot(main) {
      <div class="card span-2">
       <div class="cfg-sec">
         <h3>什么时候刷</h3>
-        <p>点选时辰（蓝色 = 会去刷）。每个时辰里随机挑一个时间点，还会按概率随机跳过几次，不像打卡机。电脑睡着时错过的就错过了，醒来时辰还没过会补上。</p>
+        <p>点选时辰（蓝色 = 会去刷）：每个时辰随机挑个时间点，也会随机跳过几次，不像打卡机。睡着了错过就错过，醒来时辰没过会补上。</p>
         <div class="dial pick" id="dialPick">${ap.shichen.map((sc) => {
           const s = planBy[sc.key];
           return `<div class="h ${c.windows.includes(sc.key) ? 'sel' : ''}" data-k="${sc.key}" title="${esc(sc.label)}">${sc.key}<small>${pad(sc.start)}–${pad(sc.end)}</small></div>`;
         }).join('')}</div>
         <div class="cfg-grid">${num('windowChance', '每个时辰去刷的概率 %', { pct: 1, max: 100, hint: '85% ≈ 每周偶尔偷懒一两次' })}
-          ${tog('morningPlan', '晨间计划：给每个时辰派「干什么」', '每天开刷前按她最近的洞察和状态排：随缘刷 / 刷+点赞 / 刷+评论 / 写日记 / 看消息 / 歇着。排不出来或排坏了就自动回退成上面的纯时辰表')}</div>
+          ${tog('morningPlan', '晨间计划：给每个时辰派活', '按她最近的心思排：随缘刷 / 点赞 / 评论 / 日记 / 看消息 / 歇着；排不出来就回退成上面的时辰表')}</div>
       </div>
       <div class="cfg-sec">
         <h3>怎么看视频</h3>
@@ -1226,8 +1263,7 @@ async function pageAutopilot(main) {
       </div>
       <div class="cfg-sec">
         <h3>🪟 她的窗</h3>
-        <p>给她开一扇窗：此刻外面天黑没黑、太阳几点落的、今晚什么月亮、下没下雨。日照和月相按经纬度现算，天气用高德一小时查一次。
-        她刷之前想看什么、刷完心情怎么变、睡前反思都会看一眼窗外。不填地点就只知道几点。</p>
+        <p>让她知道外面的天色、月相和天气：日照月相按经纬度算，天气用高德一小时查一次。刷前想看什么、刷完心情、睡前反思都会参考。不填地点就只知道几点。</p>
         <div class="cfg-grid">
           ${tog('sky.enabled', '让她看窗外')}
           <div><label class="f">住在哪个城市</label><input data-path="sky.place" value="${esc(c.sky.place || '')}" placeholder="比如：深圳" autocomplete="off"><div class="hint">${Number.isFinite(c.sky.lat) ? `已定位：${esc(c.sky.label || c.sky.place)}（${c.sky.lat}, ${c.sky.lon}）` : '保存时用高德查成经纬度；天气服务只会收到城市名'}</div></div>
@@ -1236,8 +1272,7 @@ async function pageAutopilot(main) {
       </div>
       <div class="cfg-sec">
         <h3>🗨️ 评论区社交 ${ap.llmReady ? '' : '<span class="chip amber">要先配模型</span>'}</h3>
-        <p>看完视频翻评论区，看到真想接的热评就在楼里回一句；有人回她 / @她，她隔一阵看一眼，结合那串楼前面聊了啥、跟这个人熟不熟、自己现在的心情，<b>自己决定</b>回一句、只点个赞，还是不理。
-        同一串楼回够次数就收住。发之前要不要审跟着上面「AI 评论先给我审」走，都计入评论的保险丝。只有<b>自动养号开着</b>时才会自己去看。</p>
+        <p>看完视频会翻评论区，看到想接的热评就回一句；有人回她 / @她，她结合上下文、熟不熟、自己的心情<b>自己决定</b>回、点赞还是不理。同一串楼回够就收住，发前审核跟着上面走，都算评论的额度。只在<b>自动养号开着</b>时才会去看。</p>
         <div class="cfg-grid">
           ${tog('social.enabled', '启用评论区社交')}
           ${tog('social.join', '主动去热评下搭话')}
@@ -1254,7 +1289,7 @@ async function pageAutopilot(main) {
       </div>
       <div class="cfg-sec">
         <h3>⭐ 特别关注</h3>
-        <p>名单在右边。TA 发了新视频，她会优先去看（认真看 75%~100%），然后点赞、收藏、投币（受下面的投币开关和锁约束）、评论；发了图文/文字动态就顺手点个赞，再去看看 TA 最近没看过的视频。只有<b>自动养号开着</b>时才会自己去查。</p>
+        <p>名单在右边。TA 发新视频会优先去看（认真看 75%~100%），再点赞、收藏、投币、评论；发图文动态就顺手点赞。投币受下面的开关和锁约束。只在<b>自动养号开着</b>时才会自己查。</p>
         <div class="cfg-grid">
           ${tog('vip.enabled', '启用特别关注')}
           ${tog('vip.asap', '有更新就尽快去看', '几分钟内；关掉则等下一个时辰顺路看')}
@@ -1291,15 +1326,33 @@ async function pageAutopilot(main) {
       </div>
       <div class="cfg-sec">
         <h3>模型（可选）${llmNote}</h3>
-        <p>任意 OpenAI 兼容接口，默认 DeepSeek 官方。Key 只存在本机 <code>panel/data/secrets.json</code>，不会进 git、也不会传回页面。</p>
+        <p>OpenAI 兼容接口，默认 DeepSeek 官方。Key 只存本机 <code>secrets.json</code>，不进页面。</p>
         <div class="cfg-box">
           <div class="sub-h">主模型（后台草稿、打分、日记都用它）</div>
           <div class="cfg-grid">
             <div><label class="f">接口地址</label><input data-path="llm.baseUrl" value="${esc(c.llm.baseUrl)}"></div>
-            <div><label class="f">模型名</label><input data-path="llm.model" list="modelList" value="${esc(c.llm.model)}" autocomplete="off"><datalist id="modelList"></datalist><div class="hint">DeepSeek 官方填 deepseek-chat；本地网关一般是「提供方/模型」</div></div>
-            <div><label class="f">API Key</label><input type="password" id="llmKey" placeholder="${ap.hasKey ? '已保存（留空不改）' : 'sk-…'}" autocomplete="new-password"></div>
+            <div><label class="f">模型名</label><input data-path="llm.model" list="modelList" value="${esc(c.llm.model)}" autocomplete="off"><datalist id="modelList"></datalist><div class="hint">官方填 deepseek-chat；本地网关填「提供方/模型」</div></div>
+            <div><label class="f">API Key</label><input type="password" id="llmKey" placeholder="${ap.hasKey ? '已保存（留空不改）' : 'sk-…'}" autocomplete="new-password"><div class="hint">留空 = 不改已存的</div></div>
           </div>
           <div class="row"><button class="btn sm" id="llmModels">列出可用模型</button><button class="btn sm" id="llmTest">测试主模型</button><span class="small muted" id="llmMsg"></span></div>
+        </div>
+        <div class="cfg-box">
+          <div class="sub-h">聊天模型（她开口回话用）</div>
+          <div class="cfg-grid">
+            <div><label class="f">网关地址</label><input data-path="qq.modelBaseUrl" value="${esc(c.qq.modelBaseUrl || '')}" placeholder="https://api.deepseek.com" autocomplete="off"><div class="hint">填到 <code>/v1</code>；留空 = 跟主模型</div></div>
+            <div><label class="f">模型名</label><input data-path="qq.model" value="${esc(c.qq.model || '')}" placeholder="deepseek-chat" autocomplete="off"><div class="hint">只管回话；草稿、打分、日记仍用主模型</div></div>
+            <div><label class="f">API Key</label><input type="password" id="qqModelKey" placeholder="${ap.hasChatKey ? '已保存（留空不改）' : '留空 = 复用主模型 Key'}" autocomplete="new-password"><div class="hint">留空 = 复用主模型 Key</div></div>
+            <div><label class="f">备用模型</label><input data-path="qq.modelFallback" value="${esc(c.qq.modelFallback || '')}" placeholder="留空 = 不降档" autocomplete="off"><div class="hint">报错、空回包或超时，切它回话一次；用主模型 Key</div></div>
+            <div><label class="f">思考档位</label><input data-path="qq.reasoningEffort" value="${esc(c.qq.reasoningEffort || '')}" placeholder="low / medium / high，留空 = 默认" autocomplete="off"><div class="hint">只给推理模型；low 更快，DeepSeek 不用填</div></div>
+            <div><label class="f">慢响应竞速（毫秒）</label><input type="number" data-path="qq.chatRaceMs" value="${c.qq.chatRaceMs ?? 10000}" min="0" max="60000" step="1000"><div class="hint">主模型超时就并发打备用抢答；0 = 关</div></div>
+            <div><label class="f">主模型追赶窗（毫秒）</label><input type="number" data-path="qq.chatRaceGraceMs" value="${c.qq.chatRaceGraceMs ?? 1500}" min="0" max="10000" step="500"><div class="hint">备用先回后再给主模型多久；0 = 备用先回就用</div></div>
+          </div>
+          <div class="row"><button class="btn sm" id="chatModelTest">测试回话</button><span class="small muted" id="chatModelMsg"></span></div>
+          <div class="hint">打分权重、限流、防抖这些手感参数在「<a href="#/tuning">手感调参</a>」页调，改完即生效。</div>
+        </div>
+        <div class="cfg-box">
+          <div class="sub-h">插嘴仲裁模型（拿不准时判「接不接」，选填）</div>
+          <div><label class="f">模型名</label><input data-path="qq.reviewModel" value="${esc(c.qq.reviewModel || '')}" placeholder="deepseek-chat，留空 = 不仲裁" autocomplete="off"><div class="hint">打分 2.8~4.8 的消息让这个便宜模型判「接不接」；留空 = 全放行。走主模型 Key。</div><div class="row"><button class="btn sm" id="reviewTest">测试仲裁</button><span class="small muted" id="reviewMsg"></span></div></div>
         </div>
         <div class="cfg-box">
           <div class="sub-h">向量模型（记忆语义检索，选填）</div>
@@ -1308,8 +1361,55 @@ async function pageAutopilot(main) {
             <div><label class="f">模型 ID</label><input data-path="llm.embeddingModel" value="${esc(c.llm.embeddingModel || '')}" placeholder="留空 = 只用关键词" autocomplete="off"><div class="hint">留空 = 只用关键词；填错自动退回关键词，不影响聊天。</div></div>
             <div><label class="f">向量接口密钥</label><input type="password" id="embeddingApiKey" placeholder="${ap.hasEmbedKey ? '已保存（留空不改）' : 'sk-…'}" autocomplete="new-password"><div class="hint">留空 = 复用 ModelScope 令牌；只存本机。</div></div>
           </div>
-          <div class="row"><button class="btn sm" id="embedTest" title="真打一条向量，看接口、模型 ID 和密钥能不能用">测试向量模型</button><span class="small muted" id="embedMsg"></span><span class="small muted" style="margin-left:auto">实际请求：<code>${esc(ap.embeddingUrl)}</code></span></div>
-          <div class="hint">换模型后跑一次 <code>node panel/backfill-vec.mjs</code> 重打旧向量。</div>
+          <div class="row"><button class="btn sm" id="embedTest" title="真打一条向量，看接口、模型 ID 和密钥能不能用">测试向量模型</button><span class="small muted" id="embedMsg"></span></div>
+          <div class="hint">换模型后在 NAS 跑一次 <code>node panel/backfill-vec.mjs</code> 重打旧向量。</div>
+        </div>
+        <div class="cfg-box">
+          <div class="sub-h">语音（她怎么出声）</div>
+          <div class="cfg-grid">
+            ${sel('qq.ttsProvider', '语音服务', [
+              ['edge', '微软 Edge（默认·零成本）'],
+              ['breeze', 'BreezeBlue 飞鱼声线（要 Key，失败自动退回微软）'],
+            ], '选 BreezeBlue 先填 Key；没 Key 或额度用完会自动退回微软')}
+            <div><label class="f">BreezeBlue Key</label><input type="password" id="breezeApiKey" placeholder="${ap.hasBreezeKey ? '已保存（留空不改）' : '开发者后台的 Key'}" autocomplete="new-password"><div class="hint">只存本机，不进页面、日志、群聊</div></div>
+            ${sel('qq.ttsVoiceId', 'BreezeBlue 音色', [
+              ['voc_8yud7hz7c9q2', '新迷糊飞飞（默认·撒娇迷糊）'],
+              ['voc_unknkd557f8c', '新司机蓝蓝'],
+            ], '选她这次用哪个声线说')}
+
+            <div><label class="f">发语音概率（%）</label><input type="number" data-path="qq.ttsVoiceChance" value="${c.qq.ttsVoiceChance ?? 30}" min="0" max="100" step="5"><div class="hint">想发时大约这么多真发；你明说「说句话听听」不受此限</div></div>
+            <div><label class="f">每日语音上限</label><input type="number" data-path="qq.ttsDailyLimit" value="${c.qq.ttsDailyLimit ?? 30}" min="0" max="500" step="5"><div class="hint">0 = 不限</div></div>
+            <div><label class="f">语音最长字数</label><input type="number" data-path="qq.ttsMaxChars" value="${c.qq.ttsMaxChars ?? 140}" min="20" max="1000" step="10"><div class="hint">超过只打字</div></div>
+            ${sel('qq.ttsVoice', '微软嗓音（降级用）', [
+              ['', '默认（晓晓·温柔）'],
+              ['zh-CN-XiaoyiNeural', '晓伊（甜软）'],
+              ['zh-CN-XiaomengNeural', '晓梦（自然）'],
+              ['zh-CN-XiaoqiuNeural', '晓秋（知性）'],
+              ['zh-CN-XiaorouNeural', '晓柔（轻柔）'],
+              ['zh-CN-XiaoxuanNeural', '晓璇（活泼）'],
+              ['zh-CN-XiaohanNeural', '晓涵（温暖）'],
+              ['zh-CN-XiaochenNeural', '晓尘（沉稳）'],
+              ['zh-CN-YunxiNeural', '云希（男声·少年）'],
+              ['zh-CN-YunjianNeural', '云健（男声·有力）'],
+              ['zh-CN-liaoning-XiaobeiNeural', '晓北（东北话）'],
+            ], 'BreezeBlue 出问题时用这个')}
+            <div><label class="f">试听</label><div class="row"><button class="btn sm" id="voiceTest">🔊 说一句</button><span class="small muted" id="voiceMsg"></span></div></div>
+          </div>
+          <div class="hint" id="ttsStatusLine">语音状态加载中…</div>
+        </div>
+        <div class="cfg-box">
+          <div class="sub-h">看图 · 做表情 · 查资料 · 唱歌（外部服务）</div>
+          <div class="cfg-grid">
+            <div class="wide"><label class="f">看图模型</label><input data-path="qq.visionModel" value="${esc(c.qq.visionModel || '')}" placeholder="Qwen/Qwen3.5-27B，留空不看图" autocomplete="off"><div class="hint">ModelScope 视觉模型；和做表情共用一个令牌</div><div class="row"><button class="btn sm" id="visionTest">测试看图</button><span class="small muted" id="visionMsg"></span></div></div>
+            <div><label class="f">改图模型（ModelScope）</label><input data-path="qq.dsh.imageModel" value="${esc(String(c.qq.dsh.imageModel).replace(/^modelscope\//, ''))}" autocomplete="off"><div class="hint">做表情用，填模型 ID</div></div>
+            <div><label class="f">ModelScope 令牌</label><input type="password" id="modelscopeToken" placeholder="留空不改" autocomplete="new-password"><div class="hint">modelscope.cn/my/myaccesstoken 生成，账号要绑阿里云实名</div></div>
+            <div><label class="f">查资料模型</label><input data-path="qq.dsh.searchModel" value="${esc(c.qq.dsh.searchModel || 'deepseek-flash')}" placeholder="deepseek-flash" autocomplete="off"><div class="hint">联网搜索只挂在 deepseek-flash，别改成聊天模型</div></div>
+            <div class="wide">${tog('qq.dsh.enabled', '启用联网查资料', '开：能搜网页带来源回答；关：工具都不给她看到')}</div>
+            <div><label class="f">SqMusic 地址</label><input data-path="qq.sqMusicUrl" value="${esc(c.qq.sqMusicUrl || '')}" placeholder="http://192.168.x.x:8096，留空 = 不能学歌" autocomplete="off"><div class="hint">点她不会的歌时自己下载进曲库（SqMusic 3.1.0+）</div></div>
+            <div><label class="f">SqMusic 账号 / 密码</label><div class="row"><input data-path="qq.sqMusicUser" value="${esc(c.qq.sqMusicUser || 'admin')}" autocomplete="off"><input type="password" data-path="qq.sqMusicPass" value="${esc(c.qq.sqMusicPass || '')}" placeholder="admin" autocomplete="new-password"></div><div class="hint">没改过就是 admin / admin</div></div>
+            <div class="wide"><label class="f">梗图指纹库</label><div class="row"><button class="btn sm" id="memeLibBtn">翻梗图库</button><span class="small muted" id="memeLibMsg"></span></div><div id="memeLibBox"></div><div class="hint">看错的梗图能改描述，只存指纹和文字</div></div>
+          </div>
+          <div class="small muted" id="qqDsh" style="padding:0 2px 4px"></div>
         </div>
         <div class="sub-h">用量限制</div>
         <div class="cfg-grid">
@@ -1321,8 +1421,7 @@ async function pageAutopilot(main) {
       <div class="cfg-sec">
         <h3>💬 QQ 连接 <span id="qqState"></span></h3>
         <div class="small muted" id="qqPersona" style="padding:0 0 8px"></div>
-        <p><b>官方机器人</b>：DSH + dsh-im-connect 插件，安全但限制多（只能在你说话后一小时内回，DSH 升级插件跟不上就掉线）。
-        <b>她自己的小号</b>：Docker 里跑 NapCat（容器里的 QQ 登小号），面板自己当大脑，能主动找你、发真的语音，不依赖 DSH。用非官方框架，<b>小号有被冻结的风险</b>。装法见 <code>panel/qq/README.md</code>。</p>
+        <p><b>官方机器人</b>：DSH 插件，安全但你说话后一小时内才能回。<b>她自己的小号</b>：NapCat 登小号，面板当大脑，能主动找你、发真语音；非官方框架，<b>小号有被冻结风险</b>。装法见 <code>panel/qq/README.md</code>。</p>
         <div class="sub-h">连接</div>
         <div class="cfg-grid qq-grid">
           ${sel('qq.mode', '用哪个', [['official', '官方机器人（DSH 插件）'], ['onebot', '她自己的 QQ 小号（NapCat）']])}
@@ -1340,21 +1439,8 @@ async function pageAutopilot(main) {
           ${sel('qq.audience', '跟谁聊', [['owner', '只认号主（别人不理，群不看）'], ['public', '公共模式（好友私聊都聊，群里被@才回）']])}
           ${tog('qq.groupAt', '群里被@时回话', '公共模式：有人@她才接话（关掉后群里@了也不吭声）')}
           ${tog('qq.groupFree', '群里没@也让她插嘴', '开了她会看大家聊天，想搭腔就搭一句，跟得上连续对话；要不要插、插多密全由她自己定（活跃群会增加模型调用量）')}
-          <div><label class="f">机器人名单</label><input data-path="qq.botQQs" value="${esc(Array.isArray(c.qq.botQQs) ? c.qq.botQQs.join(', ') : c.qq.botQQs || '')}" placeholder="群里其他机器人的 QQ，逗号隔开" autocomplete="off"><div class="hint">名单里的人只有在群里 @ 她才会接；叫名字、短指令、怼她都不接——几个模型在群里互相对话刷屏就是这么断掉的</div></div>
-          <div><label class="f">插嘴仲裁模型</label><input data-path="qq.reviewModel" value="${esc(c.qq.reviewModel || '')}" placeholder="deepseek-chat，留空 = 不仲裁" autocomplete="off"><div class="hint">插嘴打分拿不准的消息（2.8~4.8 分）先让这个便宜模型问一句「接不接」，说「不接」才拦下；留空就全放行。走主模型接口的 key，DeepSeek 官方填 deepseek-chat 就行</div><div class="row" style="margin-top:6px"><button class="btn sm" id="reviewTest">测试仲裁</button><span class="small muted" id="reviewMsg"></span></div></div>
+          <div><label class="f">机器人名单</label><input data-path="qq.botQQs" value="${esc(Array.isArray(c.qq.botQQs) ? c.qq.botQQs.join(', ') : c.qq.botQQs || '')}" placeholder="群里其他机器人的 QQ，逗号隔开" autocomplete="off"><div class="hint">名单里的人只有 @ 她才接；叫名字、短指令、怼她都不接</div></div>
         </div>
-        <div class="sub-h">聊天模型（独立网关 / Key）</div>
-        <div class="cfg-grid qq-grid">
-          <div><label class="f">网关地址</label><input data-path="qq.modelBaseUrl" value="${esc(c.qq.modelBaseUrl || '')}" placeholder="https://api.deepseek.com" autocomplete="off"><div class="hint">OpenAI 兼容地址，填到 <code>/v1</code> 结尾；留空 = 跟主模型网关（主模型默认 DeepSeek 官方）。</div></div>
-          <div><label class="f">聊天模型</label><input data-path="qq.model" value="${esc(c.qq.model || '')}" placeholder="deepseek-chat" autocomplete="off"><div class="hint">只管她开口回话；后台草稿、打分、日记仍用主模型。</div></div>
-          <div><label class="f">聊天模型 API Key</label><input type="password" id="qqModelKey" placeholder="${ap.hasChatKey ? '已保存（留空不改）' : '留空 = 复用主模型 Key'}" autocomplete="new-password"><div class="hint">填了就只给聊天用；留空不改，只存本机不回传。要清掉回退主模型 Key，去 secrets.json 删 qqModelApiKey 这一项。</div></div>
-          <div><label class="f">备用聊天模型</label><input data-path="qq.modelFallback" value="${esc(c.qq.modelFallback || '')}" placeholder="留空 = 不降档" autocomplete="off"><div class="hint">聊天模型报错、空回包，或慢到超过竞速阈值时，切回主模型网关和 Key 用这个名字回话一次。走主模型的 Key。</div></div>
-          <div><label class="f">思考档位</label><input data-path="qq.reasoningEffort" value="${esc(c.qq.reasoningEffort || '')}" placeholder="low / medium / high / xhigh，留空 = 默认" autocomplete="off"><div class="hint">只给推理模型用（如 Gemini 4 Hydrogen）。填 low 能明显少思考、回话更快；留空就不传这个字段，DeepSeek 等不用填。</div></div>
-          <div><label class="f">慢响应竞速（毫秒）</label><input type="number" data-path="qq.chatRaceMs" value="${c.qq.chatRaceMs ?? 10000}" min="0" max="60000" step="1000"><div class="hint">主模型超过这么久没回，就并发打备用模型抢答；0 = 关掉竞速。默认 10000（实测 Gemini 有 16% 调用超过 15 秒，这条只救真卡住的）。</div></div>
-          <div><label class="f">主模型优先窗口（毫秒）</label><input type="number" data-path="qq.chatRaceGraceMs" value="${c.qq.chatRaceGraceMs ?? 1500}" min="0" max="10000" step="500"><div class="hint">备用先回后，再给主模型这么久追赶；窗口内她回了仍用她，避免总是 DeepSeek 抢答。0 = 备用先回就用。</div></div>
-        </div>
-        <div class="row" style="margin-top:6px"><button class="btn sm" id="chatModelTest" title="按她回话的真实链路打一条短句，看实际是哪一个模型在回话">测试回话模型</button><span class="small muted" id="chatModelMsg"></span></div>
-        <div class="hint" style="margin-top:8px">打分权重、限流、防抖这些手感参数在「<a href="#/tuning">手感调参</a>」页调，改完即存即生效。</div>
         <div class="sub-h">主动来找你</div>
         <div class="cfg-grid qq-grid">
           <div class="wide">${tog('qq.reachOut', '白天会主动找你', '隔了很久没听到你说话，她自己想要不要找你')}</div>
@@ -1365,45 +1451,9 @@ async function pageAutopilot(main) {
             ${num('qq.activeEnd', '到几点', { max: 24 })}
           </div>
         </div>
-        <div class="sub-h">她的嗓音</div>
-        <div class="cfg-grid qq-grid">
-          ${sel('qq.ttsVoice', '她的嗓音', [
-            ['', '默认（晓晓·温柔，撒娇时换音色）'],
-            ['zh-CN-XiaoyiNeural', '晓伊（甜软）'],
-            ['zh-CN-XiaomengNeural', '晓梦（自然松弛）'],
-            ['zh-CN-XiaoqiuNeural', '晓秋（知性）'],
-            ['zh-CN-XiaorouNeural', '晓柔（轻柔）'],
-            ['zh-CN-XiaoxuanNeural', '晓璇（明亮活泼）'],
-            ['zh-CN-XiaohanNeural', '晓涵（温暖）'],
-            ['zh-CN-XiaochenNeural', '晓尘（沉稳）'],
-            ['zh-CN-YunxiNeural', '云希（男声·少年）'],
-            ['zh-CN-YunjianNeural', '云健（男声·有力）'],
-            ['zh-CN-liaoning-XiaobeiNeural', '晓北（东北话）'],
-          ], '选了就全程用这一个嗓音；选完点保存，再按「试听」听听看')}
-          <div><label class="f">试听嗓音</label><div class="row"><button class="btn sm" id="voiceTest">🔊 用这个嗓音说一句</button><span class="small muted" id="voiceMsg"></span></div><div class="hint">走 edge-tts 合成，要能访问微软的接口；不满意换一个再试</div></div>
-        </div>
         <div class="sub-h">💗 她对大家的好感</div>
         <div id="favList">…</div>
         <div class="hint">每天聊天的感受会攒成好感，晚上结算；不聊天不掉。名单按好感排序，人多时先看前几个。</div>
-        <details class="cfg-fold">
-          <summary>看图 · 做表情 · 唱歌（ModelScope / SqMusic，配一次就不用动）</summary>
-          <div class="cfg-grid qq-grid">
-            <div class="wide"><label class="f">看图模型</label><input data-path="qq.visionModel" value="${esc(c.qq.visionModel || '')}" placeholder="Qwen/Qwen3.5-27B，留空不看图" autocomplete="off"><div class="hint">你和好友发的图交给这个 ModelScope 视觉模型看（跟做表情共用一个访问令牌，不走主模型接口）</div><div class="row" style="margin-top:6px"><button class="btn sm" id="visionTest">测试看图</button><span class="small muted" id="visionMsg"></span></div></div>
-            <div class="wide"><label class="f">梗图指纹库</label><div class="row" style="margin-top:2px"><button class="btn sm" id="memeLibBtn">翻梗图库</button><span class="small muted" id="memeLibMsg"></span></div><div id="memeLibBox"></div><div class="hint">同一张梗图第二次不再调视觉模型；看错了可以在这里改描述，改完下次命中就用新的（只存指纹和文字，不存原图）。</div></div>
-            <div><label class="f">做表情用的改图模型（ModelScope）</label><input data-path="qq.dsh.imageModel" value="${esc(String(c.qq.dsh.imageModel).replace(/^modelscope\//, ''))}" autocomplete="off"><div class="hint">ModelScope 上的模型 ID</div></div>
-            <div><label class="f">ModelScope 访问令牌</label><input type="password" id="modelscopeToken" placeholder="留空不改" autocomplete="new-password"><div class="hint">modelscope.cn/my/myaccesstoken 生成；账号要绑阿里云、过实名认证</div></div>
-            <div><label class="f">SqMusic 地址</label><input data-path="qq.sqMusicUrl" value="${esc(c.qq.sqMusicUrl || '')}" placeholder="http://192.168.x.x:8096，留空 = 不能自己学歌" autocomplete="off"><div class="hint">SqMusic（simple_sq_music_plus，要 3.1.0 以上）的网页地址；填了之后有人点她不会的歌，她会自己下载进曲库再唱</div></div>
-            <div><label class="f">SqMusic 账号 / 密码</label><div class="row"><input data-path="qq.sqMusicUser" value="${esc(c.qq.sqMusicUser || 'admin')}" autocomplete="off"><input type="password" data-path="qq.sqMusicPass" value="${esc(c.qq.sqMusicPass || '')}" placeholder="admin" autocomplete="new-password"></div><div class="hint">SqMusic 里设置的登录账号，没改过就是 admin / admin</div></div>
-          </div>
-        </details>
-        <details class="cfg-fold">
-          <summary>外挂：联网查资料</summary>
-          <div class="cfg-grid qq-grid">
-            ${tog('qq.dsh.enabled', '外挂：查资料', '开：她能联网搜网页、带来源回答；关：连工具都看不到，一次都不会调（看图、做表情不受影响，直连 ModelScope）')}
-            <div><label class="f">查资料用的模型</label><input data-path="qq.dsh.searchModel" value="${esc(c.qq.dsh.searchModel || 'deepseek-flash')}" placeholder="deepseek-flash" autocomplete="off"><div class="hint">联网搜索官方只挂在 deepseek-flash 上，别改成聊天用的模型；要填 DeepSeek 官方接口（搜索服务端做，只算 token 钱）</div></div>
-          </div>
-          <div class="small muted" id="qqDsh" style="padding:0 12px 10px"></div>
-        </details>
         <div class="row" style="margin-top:12px"><button class="btn sm only-onebot" id="qqTest">用小号发一条测试</button><button class="btn sm" id="qqImport">从 DSH 带记忆过来</button><span class="small muted" id="qqMsg"></span></div>
       </div>
       <div class="cfg-sec">
@@ -1501,7 +1551,7 @@ async function pageAutopilot(main) {
     // 之前这里无条件发 ''，导致保存/测试后把已存的 Key 覆盖成空串，聊天气就走回主模型 Key 然后降档。
     const chatKey = $('#qqModelKey')?.value.trim();
     if (chatKey) body.qqModelApiKey = chatKey;
-    for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey', 'worldxToken']) {
+    for (const id of ['qqAppId', 'qqAppSecret', 'qqOpenId', 'onebotToken', 'modelscopeToken', 'embeddingApiKey', 'amapKey', 'worldxToken', 'breezeApiKey']) {
       const v = $('#' + id)?.value.trim();
       if (v) body[id] = v;
     }
@@ -1705,9 +1755,22 @@ favRender();
       const v = document.querySelector('[data-path="qq.ttsVoice"]')?.value || '';
       const r = await api('/api/qq/voice-test', { voice: v });
       await new Audio(`data:audio/mpeg;base64,${r.audio}`).play();
-      msg.textContent = '就是刚才这句';
-    } catch (e2) { msg.textContent = e2.message.includes('音频') ? '微软接口没连上' : '没成：' + e2.message; }
+      msg.textContent = r.fellBack ? '飞鱼声线没成，刚才是微软声' : r.provider === 'breeze' ? '飞鱼专属声线' : '微软声，就是这句';
+    } catch (e2) { msg.textContent = e2.message.includes('音频') || e2.message.includes('BreezeBlue') ? '接口没连上（BreezeBlue / 微软都试过了）' : '没成：' + e2.message; }
   });
+  // 语音状态一行字：当前用谁、概率、今天发了几条、最近降级原因（只显示统计，不显示 Key）
+  try {
+    const vs = await api('/api/qq/tts-status'); // GET 端点：不传 body，传 {} 会被 api() 当 POST 发出 → 404
+    const line = $('#ttsStatusLine');
+    if (line) {
+      const who = vs.provider === 'breeze' ? (vs.hasBreezeKey ? 'BreezeBlue 飞鱼声线' : 'BreezeBlue（但还没填 Key，会退回微软）') : '微软 Edge';
+      const last = vs.fallback?.length ? ` · 最近一次退回微软：${esc(vs.fallback[0].reason)}` : '';
+      line.textContent = `现在用：${who} · 概率 ${vs.voiceChance}% · 每天最多 ${vs.dailyLimit || '不限'} 条${last}`;
+    }
+  } catch (e) {
+    const line = $('#ttsStatusLine');
+    if (line) line.textContent = `语音状态读不到：${e.message || e}（面板还是旧版就传新版 panel.mjs 并重启）`;
+  }
   const un = $('#unlockCoin');
   if (un) un.onclick = async () => {
     if (!(await confirmBox('解锁投币？', '之前接口投币失败过。解锁后如果再失败会自动重新上锁。\n建议先在浏览器里确认这个号投币正常，再解锁。', '解锁'))) return;
@@ -2632,22 +2695,22 @@ api('/api/autopilot').then((ap) => ap.live.running && pollLive()).catch(() => {}
 // 她的表情包在这管：场合备注就是她挑表情的依据（stickers/notes.json），改完立刻生效；
 // 「自拍池」勾选＝备注里带 send_selfie 标记（被要自拍时随机糊弄的那几张，brain.selfiePool 认它）。
 async function pageStickers(main) {
-  main.innerHTML = head('表情包', '她的表情包和自拍糊弄图都在这管：场合备注就是她挑表情的依据，改完立刻生效，不用重启。传新图（批量）、删不想要的也在这。') + `
-    <div class="card" style="margin-bottom:14px">
-      <div class="card-h"><h2>备注怎么写（她挑表情就看这个）</h2></div>
-      <div class="hint" style="line-height:1.9">
-        ✅ 写宽的情绪/场合，日常对上就能发：<b>「委屈、想求安慰的时候」</b> <b>「开心到起飞、想溜的时候」</b> <b>「围观吃瓜、等你开口」</b><br>
-        ❌ 写成触发开关的，她几乎永远轮不上这张：<s>「被说 token 没了时」</s> <s>「被问还活着吗时」</s> <s>「被夸装乖时」</s><br>
-        <span class="muted">一句里带 1~2 个宽场景最好；表情之间别写成一样的，得各有各的地盘。</span>
-      </div>
-    </div>
+  main.innerHTML = head('表情包', '她挑表情看场合备注，改完立刻生效。传新图、删旧图、标记自拍池都在这。') + `
     <div class="grid g-3">
       <div class="card span-2">
-        <div class="card-h"><h2>全部表情（<span id="stkCount">…</span> 张）</h2><span class="small muted">改完点「存备注」才生效；备注写宽点的情绪/场合（「开心、来劲的时候」），别写成「只有被问到X才发」——太窄的备注她日常轮不上这张</span></div>
+        <div class="card-h"><h2>全部表情（<span id="stkCount">…</span> 张）</h2><span class="small muted">改完点「存备注」生效</span></div>
+        <details class="cfg-fold" style="margin:0 0 12px">
+          <summary>备注怎么写（她挑表情就看这个）</summary>
+          <div class="hint" style="padding:2px 12px 12px;line-height:1.9">
+            ✅ 写宽的情绪/场合，日常对得上：<b>委屈想求安慰</b>、<b>开心到起飞</b>、<b>围观吃瓜等你开口</b><br>
+            ❌ 别写成触发开关，她几乎轮不上：<s>被说 token 没了时</s>、<s>被问还活着吗时</s><br>
+            <span class="muted">一张写 1~2 个宽场景，表情之间别重复。</span>
+          </div>
+        </details>
         <div id="stkGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:10px"><span class="muted">加载中…</span></div>
       </div>
       <div class="card">
-        <div class="card-h"><h2>传新的</h2><span class="small muted">名字用 英文_中文，比如 proud_骄傲</span></div>
+        <div class="card-h"><h2>传新的</h2><span class="small muted">名字用 英文_中文，如 proud_骄傲</span></div>
         <input type="file" id="stkFiles" accept=".png,.jpg,.jpeg,.gif" multiple style="width:100%">
         <div id="stkQueue" style="margin-top:10px"></div>
         <div class="row" style="margin-top:10px"><button class="btn sm primary" id="stkUpload" style="display:none">全部上传</button><span class="small muted" id="stkMsg"></span></div>
@@ -2657,13 +2720,13 @@ async function pageStickers(main) {
   const render = () => {
     $('#stkCount').textContent = list.length;
     $('#stkGrid').innerHTML = list.length ? list.map((x, i) => `
-      <div style="border:1px solid var(--line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px">
-        <img src="/stickers/${encodeURIComponent(x.file)}" loading="lazy" alt="${esc(x.name)}" style="width:100%;height:110px;object-fit:contain">
-        <div class="small" style="font-weight:700">${esc(x.name)} <span class="muted">${x.kb}KB${x.selfie ? ' · 自拍池' : ''}</span></div>
-        <input data-ni="${i}" value="${esc(x.note)}" placeholder="什么心情/场合用，写宽点：开心、来劲的时候" maxlength="40">
-        <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-si="${i}" ${x.selfie ? 'checked' : ''}> 自拍池（被要自拍随机发）</label>
+      <div class="stk-card">
+        <img src="/stickers/${encodeURIComponent(x.file)}" loading="lazy" alt="${esc(x.name)}">
+        <div class="stk-name">${esc(x.name)}<span class="muted"> ${x.kb}KB</span>${x.selfie ? '<span class="chip violet">自拍池</span>' : ''}</div>
+        <input data-ni="${i}" value="${esc(x.note)}" placeholder="心情 / 场合，写宽点" maxlength="40">
+        <label class="stk-selfie"><input type="checkbox" data-si="${i}" ${x.selfie ? 'checked' : ''}> 自拍池（被要自拍随机发）</label>
         <div class="row" style="gap:6px"><button class="btn sm" data-save="${i}">存备注</button><button class="btn sm ghost" data-del="${i}">删</button></div>
-      </div>`).join('') : '<span class="muted">还没有表情包</span>';
+      </div>`).join('') : '<div class="empty"><span class="fish">🐟</span>还没有表情包</div>';
   };
   const reload = async () => { list = (await api('/api/stickers')).list; render(); };
   await reload().catch((err) => { $('#stkGrid').innerHTML = `<span class="muted">读不到：${esc(err.message || err)}<br>（面板还是旧版 panel.mjs 时会这样——上传新版并重启容器后再试）</span>`; });
@@ -2693,7 +2756,7 @@ async function pageStickers(main) {
       const guess = f.name.replace(/\.[a-z0-9]+$/i, '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20);
       return `<div style="border:1px dashed var(--line);border-radius:8px;padding:6px;margin-bottom:6px">
         <div class="small" style="font-weight:700">${esc(f.name)} <span class="muted">${Math.round(f.size / 1024)}KB</span></div>
-        <div class="row" style="gap:6px;margin-top:4px"><input data-qn="${i}" value="${esc(guess)}" placeholder="名字 en_中文" style="width:120px"><input data-qo="${i}" placeholder="什么心情/场合用，写宽点：开心、来劲的时候" maxlength="40" style="flex:1"></div>
+        <div class="row" style="gap:6px;margin-top:4px"><input data-qn="${i}" value="${esc(guess)}" placeholder="名字 en_中文" style="width:120px"><input data-qo="${i}" placeholder="心情 / 场合，写宽点" maxlength="40" style="flex:1"></div>
         <label class="small" style="display:flex;gap:4px;align-items:center;margin-top:2px"><input type="checkbox" data-qs="${i}"> 自拍池</label>
       </div>`;
     }).join('');
