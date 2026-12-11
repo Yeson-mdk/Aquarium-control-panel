@@ -366,6 +366,8 @@ label.f { display: block; font-size: 12px; color: var(--text2); margin-bottom: 5
 .cfg-sec h3 { margin: 0 0 4px; font-size: 14px; }
 .cfg-sec > p { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
 .cfg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px 16px; }
+/* wide 在 cfg-grid 里也要跨整行：qq-grid 的 .wide 只作用于 qq-grid，搬进模型区的长控件会退回一格变窄 */
+.cfg-grid .wide { grid-column: 1 / -1; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 6px; }
 .tags .chip { cursor: pointer; }
 .tags .chip:hover { border-color: var(--red); color: var(--red); }
@@ -421,6 +423,11 @@ label.f { display: block; font-size: 12px; color: var(--text2); margin-bottom: 5
 .vip-list li { display: flex; align-items: center; gap: 10px; }
 .vip-list img { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; background: var(--card2); flex-shrink: 0; }
 .vip-list a { color: inherit; text-decoration: none; }
+/* 梗图指纹库：展开后限高滚动，条目文字不被两个小按钮挤窄 */
+.meme-lib { max-height: 360px; overflow-y: auto; margin-top: 8px; padding-right: 4px; }
+.meme-lib .vip-list li { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card2); }
+.meme-lib .vip-list li > div { overflow-wrap: anywhere; }
+.meme-lib .vip-list li .btn { flex: none; }
 .vip-q { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--card2); font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
 .vip-q a { color: var(--blue); }
 

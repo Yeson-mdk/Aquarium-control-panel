@@ -1407,7 +1407,7 @@ async function pageAutopilot(main) {
             <div class="wide">${tog('qq.dsh.enabled', '启用联网查资料', '开：能搜网页带来源回答；关：工具都不给她看到')}</div>
             <div><label class="f">SqMusic 地址</label><input data-path="qq.sqMusicUrl" value="${esc(c.qq.sqMusicUrl || '')}" placeholder="http://192.168.x.x:8096，留空 = 不能学歌" autocomplete="off"><div class="hint">点她不会的歌时自己下载进曲库（SqMusic 3.1.0+）</div></div>
             <div><label class="f">SqMusic 账号 / 密码</label><div class="row"><input data-path="qq.sqMusicUser" value="${esc(c.qq.sqMusicUser || 'admin')}" autocomplete="off"><input type="password" data-path="qq.sqMusicPass" value="${esc(c.qq.sqMusicPass || '')}" placeholder="admin" autocomplete="new-password"></div><div class="hint">没改过就是 admin / admin</div></div>
-            <div class="wide"><label class="f">梗图指纹库</label><div class="row"><button class="btn sm" id="memeLibBtn">翻梗图库</button><span class="small muted" id="memeLibMsg"></span></div><div id="memeLibBox"></div><div class="hint">看错的梗图能改描述，只存指纹和文字</div></div>
+            <div class="wide"><label class="f">梗图指纹库</label><div class="row"><button class="btn sm" id="memeLibBtn">翻梗图库</button><span class="small muted" id="memeLibMsg"></span></div><div id="memeLibBox" class="meme-lib"></div><div class="hint">看错的梗图能改描述，只存指纹和文字</div></div>
           </div>
           <div class="small muted" id="qqDsh" style="padding:0 2px 4px"></div>
         </div>

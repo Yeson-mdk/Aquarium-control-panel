@@ -68,6 +68,18 @@ function gec() {
 }
 
 // ─── 合成 ────────────────────────────────────────────────
+// 尾部停顿缓冲：NapCat 把 mp3 转 SILK v3 时按帧裁切，尾部不足一帧的音频会被丢掉，
+// 正好吞掉最后一个字（转文字却还在，因为音频流里那个字是完整的）。
+// 让 TTS 在文本末尾自己生成一段停顿，把最后一个字垫在裁切线之前。可配 0 关闭。
+const TAIL_BREAK_MS = 400;
+
+/** 组装 SSML（导出便于测试）：文本末尾加停顿缓冲，避免 SILK 转码吞尾字 */
+export function buildSsml(text, voice = 'Meijia') {
+  const esc = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const tail = TAIL_BREAK_MS > 0 ? `<break time="${TAIL_BREAK_MS}ms"/>` : '';
+  return `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'><voice name='${edgeVoice(voice)}'>${esc}${tail}</voice></speak>`;
+}
+
 /** 一段话 → mp3 的 Buffer（NapCat 自己转成 QQ 的语音格式）。voice 用对外的嗓音名，不认识的当 Meijia */
 export async function edgeTtsMp3(text, voice = 'Meijia') {
   if (typeof WebSocket === 'undefined') throw new Error('这个 Node 没有 WebSocket');
@@ -89,9 +101,7 @@ export async function edgeTtsMp3(text, voice = 'Meijia') {
       ws.send('Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n'
         + JSON.stringify({ context: { synthesis: { audio: { metadataoptions: { sentenceBoundaryEnabled: 'false', wordBoundaryEnabled: 'false' }, outputFormat: 'audio-24khz-48kbitrate-mono-mp3' } } } }));
       const id = randomUUID().replace(/-/g, '');
-      const esc = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      ws.send(`X-RequestId:${id}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n`
-        + `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'><voice name='${edgeVoice(voice)}'>${esc}</voice></speak>`);
+      ws.send(`X-RequestId:${id}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n` + buildSsml(text, voice));
     };
     ws.onmessage = (ev) => {
       const buf = Buffer.from(ev.data instanceof ArrayBuffer ? ev.data : Buffer.from(ev.data));

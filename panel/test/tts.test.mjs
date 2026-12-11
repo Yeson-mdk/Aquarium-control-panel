@@ -86,3 +86,13 @@ test('ttsView：回传配置但不回传 Key', () => {
   assert.equal(v.voiceChance, 45);
   assert.ok(!JSON.stringify(v).includes('breezeApiKey'), '视图里没有 Key 字段');
 });
+
+test('buildSsml：文本末尾有停顿缓冲，防止 SILK 转码吞尾字', async () => {
+  const { buildSsml } = await import('../qq/etts.mjs');
+  const ssml = buildSsml('你怎么才回呀', 'Meijia');
+  assert.match(ssml, /你怎么才回呀<break time="400ms"\/>/, '最后一个字后面紧跟 break 缓冲');
+  assert.match(ssml, /<\/voice><\/speak>$/, '结构完整');
+  const escaped = buildSsml('<你说的> & 我', 'Flo');
+  assert.ok(escaped.includes('&lt;你说的&gt; &amp; 我'), '特殊字符照常转义');
+  assert.ok(escaped.includes('break'), '转义后仍有缓冲');
+});

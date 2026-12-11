@@ -25,8 +25,12 @@ export async function breezeMp3(text, voiceId = '', apiKey = '') {
   const key = String(apiKey || readSecrets().breezeApiKey || '').trim();
   if (!key) throw new Error('BreezeBlue 没配 API Key');
   const id = String(voiceId || DEFAULT_VOICE_ID).trim();
-  const body = String(text || '').trim();
+  let body = String(text || '').trim();
   if (!body) throw new Error('BreezeBlue 没有要说的话');
+  // 尾部停顿缓冲：这个接口只收纯文本（没有 SSML 的 break），NapCat 转 SILK 按帧裁切
+  // 会吞掉末尾不足一帧的最后一个字。末尾补个句号/省略号，让它留一段收尾静音。
+  // 已有停顿标点就不重复加；语气规则生成的「……/！/？」等也算。
+  if (!/[。．.!！?？…~～]$/.test(body)) body += '。';
   // 官方限长 1000 字符；留余量，超了直接拒（上层本就有 140 字截断，正常到不了）
   if (body.length > 1000) throw new Error(`BreezeBlue 文本太长（${body.length} 字）`);
 
