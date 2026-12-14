@@ -95,7 +95,7 @@ export function diagnoseOnebot(st, now = Date.now()) {
   return { ok: !problems.length, problems, mode: 'onebot', connected: st.connected, selfId: st.selfId };
 }
 
-let last = { ok: true, problems: [], checkedAt: 0 };
+let last = { ok: true, qqOk: true, problems: [], checkedAt: 0 };
 const notified = new Set();
 // C6 外部依赖探活：每天一次，结果并进健康横幅；异步刷新不挡 QQ 接入检查
 const DEPS_TTL = 24 * 3600_000;
@@ -128,6 +128,12 @@ export function check({ notify = true } = {}) {
   return report(diagnose({ host: hostVersion(), plugin: pluginInfo(), startedAt: hostStartedAt(), gateway: lastGatewayReady() }), notify, deps);
 }
 
+/** 该不该报「QQ 接入恢复了」：只看 QQ 本身从上轮坏→这轮好，跟外部依赖无关。
+ *  抽成纯函数便于回归：依赖一直坏、QQ 一直好时不能每轮都报。 */
+export function shouldReportRecovery(prevQqOk, rOk) {
+  return !prevQqOk && rOk;
+}
+
 function report(r, notify, depsProblems = []) {
   for (const p of r.problems) {
     if (notified.has(p.code)) continue;
@@ -140,10 +146,13 @@ function report(r, notify, depsProblems = []) {
   }
   // 好了就把「已通知」清掉，下次再坏还会提醒
   for (const code of [...notified]) if (!r.problems.some((p) => p.code === code)) notified.delete(code);
-  if (!last.ok && r.ok) logAction({ kind: 'health', source: 'auto', detail: 'QQ 接入恢复了' });
+  // 「恢复了」只按 QQ 接入本身判定：last.ok 混了外部依赖，r.ok 只算 QQ，两者口径不同——
+  // 依赖一直坏、QQ 一直好时，旧写法 (!last.ok && r.ok) 每轮都成立，导致每 5 分钟刷一条假「恢复」。
+  if (shouldReportRecovery(last.qqOk, r.ok)) logAction({ kind: 'health', source: 'auto', detail: 'QQ 接入恢复了' });
   // C6：外部依赖问题并进横幅（不弹「QQ 断了」那条旧文案，它的告警走 A3）
   const problems = [...r.problems, ...depsProblems];
-  last = { ...r, problems, ok: !problems.length, deps: depsState.results, checkedAt: Date.now() };
+  // qqOk 单独记 QQ 接入状态（不含依赖），给下一轮的「恢复了」判断用；ok 是全量（横幅用）
+  last = { ...r, problems, ok: !problems.length, qqOk: r.ok, deps: depsState.results, checkedAt: Date.now() };
   return last;
 }
 

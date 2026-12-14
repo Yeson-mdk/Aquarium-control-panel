@@ -30,6 +30,12 @@ const DEFAULTS = {
     return { status: 'ok', detail: '向量接口通' };
   },
   edgeTts: async () => {
+    // 主用 BreezeBlue 时，微软只是降级备用：它不通不影响她出声，别天天挂红条（ NAS 出网常被墙）。
+    // 只有当前就用微软、或没配 BreezeBlue Key（真会退回微软）时，才值得探这一下。
+    const { ttsView } = await import('./qq/tts.mjs');
+    const { hasBreezeKey } = await import('./qq/breeze.mjs');
+    const v = ttsView();
+    if (v.provider === 'breeze' && hasBreezeKey()) return { status: 'skipped', detail: '主用 BreezeBlue，微软只作备用' };
     // 真 synthesize 一句最短的话；接口变了/被墙/证书问题都会在这暴露
     const { edgeTtsMp3 } = await import('./qq/etts.mjs');
     const buf = await edgeTtsMp3('嗯', 'Meijia');
