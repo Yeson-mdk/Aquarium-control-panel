@@ -84,6 +84,14 @@ test('序9/序10 记忆用独立 kind，不挤占 chat 对话日结', () => {
   assert.match(pSrc, /kind: 'big_event'/, '大事件必须是 big_event kind，不再用 chat');
 });
 
+test('面板试听：哭腔档位从下拉一路传到 BreezeBlue，端点不能漏', () => {
+  const panelSrc = readFileSync(join(fileURLToPath(new URL('../panel.mjs', import.meta.url))), 'utf-8');
+  assert.ok(src.includes('id="voiceEmotion"'), '试听区要有哭腔下拉');
+  assert.ok(src.includes("document.querySelector('#voiceEmotion')?.value"), '按钮读下拉值');
+  assert.ok(src.includes("{ voice: v, emotion }"), '试听请求带上档位');
+  assert.ok(panelSrc.includes("ttsMp3(text, b.voice || '', b.emotion || '')"), '端点把档位透传给统一语音出口');
+});
+
 test('召回归因是只读旁路：面板能看，聊天上下文不许读', () => {
   const panelSrc = readFileSync(join(fileURLToPath(new URL('../panel.mjs', import.meta.url))), 'utf-8');
   const memSrc = readFileSync(join(fileURLToPath(new URL('../memory.mjs', import.meta.url))), 'utf-8');

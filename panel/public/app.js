@@ -1373,8 +1373,8 @@ async function pageAutopilot(main) {
             ], '选 BreezeBlue 先填 Key；没 Key 或额度用完会自动退回微软')}
             <div><label class="f">BreezeBlue Key</label><input type="password" id="breezeApiKey" placeholder="${ap.hasBreezeKey ? '已保存（留空不改）' : '开发者后台的 Key'}" autocomplete="new-password"><div class="hint">只存本机，不进页面、日志、群聊</div></div>
             ${sel('qq.ttsVoiceId', 'BreezeBlue 音色', [
-              ['voc_8yud7hz7c9q2', '新迷糊飞飞（默认·撒娇迷糊）'],
-              ['voc_unknkd557f8c', '新司机蓝蓝'],
+              ['voc_8yud7hz7c9q2', '迷糊版（默认·撒娇迷糊）'],
+              ['voc_u3nxkd5578wc', '机灵版'],
             ], '选她这次用哪个声线说')}
 
             <div><label class="f">发语音概率（%）</label><input type="number" data-path="qq.ttsVoiceChance" value="${c.qq.ttsVoiceChance ?? 30}" min="0" max="100" step="5"><div class="hint">想发时大约这么多真发；你明说「说句话听听」不受此限</div></div>
@@ -1393,7 +1393,7 @@ async function pageAutopilot(main) {
               ['zh-CN-YunjianNeural', '云健（男声·有力）'],
               ['zh-CN-liaoning-XiaobeiNeural', '晓北（东北话）'],
             ], 'BreezeBlue 出问题时用这个')}
-            <div><label class="f">试听</label><div class="row"><button class="btn sm" id="voiceTest">🔊 说一句</button><span class="small muted" id="voiceMsg"></span></div></div>
+            <div><label class="f">试听</label><div class="row"><select id="voiceEmotion"><option value="">普通语气</option><option value="cry">🥺 带哽咽的小哭腔</option><option value="hold">😢 强忍眼泪·嘴硬否认</option><option value="plead">🥹 做错事·撒娇求饶</option><option value="comfort">😭 受委屈·绷不住求安慰</option></select><button class="btn sm" id="voiceTest">🔊 说一句</button><span class="small muted" id="voiceMsg"></span></div><div class="hint">哭腔走 BreezeBlue 的情绪提示词（台词不改，只加语气）；微软声没有这个字段，会忽略——那边靠标点语气词出情绪</div></div>
           </div>
           <div class="hint" id="ttsStatusLine">语音状态加载中…</div>
         </div>
@@ -1753,9 +1753,11 @@ favRender();
     try {
       msg.textContent = '合成中…';
       const v = document.querySelector('[data-path="qq.ttsVoice"]')?.value || '';
-      const r = await api('/api/qq/voice-test', { voice: v });
+      const emotion = document.querySelector('#voiceEmotion')?.value || '';
+      const r = await api('/api/qq/voice-test', { voice: v, emotion });
       await new Audio(`data:audio/mpeg;base64,${r.audio}`).play();
-      msg.textContent = r.fellBack ? '飞鱼声线没成，刚才是微软声' : r.provider === 'breeze' ? '飞鱼专属声线' : '微软声，就是这句';
+      const mood = emotion ? '（哭腔档位已发，微软声会忽略）' : '';
+      msg.textContent = (r.fellBack ? '飞鱼声线没成，刚才是微软声' : r.provider === 'breeze' ? '飞鱼专属声线' : '微软声，就是这句') + mood;
     } catch (e2) { msg.textContent = e2.message.includes('音频') || e2.message.includes('BreezeBlue') ? '接口没连上（BreezeBlue / 微软都试过了）' : '没成：' + e2.message; }
   });
   // 语音状态一行字：当前用谁、概率、今天发了几条、最近降级原因（只显示统计，不显示 Key）

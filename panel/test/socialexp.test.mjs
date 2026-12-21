@@ -41,6 +41,43 @@ test('absorb：超上限挤掉 n 最小的，n 同挤最旧的——新经验进
   assert.ok(kept.some((x) => x.text.includes('崭新的经验')), '新经验进来了');
 });
 
+test('absorb：真实库 n 全为 1 时，满 16 条挤掉最旧的、新经验进得来（旧比较方向反了）', () => {
+  // 真实数据里 n 全是 1——没有任何地方 bump 之前，旧写法按日期升序会把新经验挤掉
+  const list = Array.from({ length: 16 }, (_, i) => ({ id: `x${i}`, text: `老经验${i}号遇到事就先看看再说`, source: 'manual', at: `2026-01-${String(i + 1).padStart(2, '0')}`, n: 1 }));
+  const { list: kept, added } = socialexp.absorb({ list }, ['一条崭新的经验遇到吵架先冷静'], 'manual', T);
+  assert.equal(added, 1);
+  assert.equal(kept.length, 16, '不超上限');
+  assert.ok(!kept.some((x) => x.id === 'x0'), '最旧的（x0，1 号）被挤掉');
+  assert.ok(kept.some((x) => x.text.includes('崭新的经验')), '新经验进来了');
+});
+
+test('bumpUsed：把当天被挑进 prompt 的经验 n+1 落库，不重复 bump', async () => {
+  // 本用例临时换一批可控经验，结束恢复原库——不污染后面用例的累积基线
+  const { writeFileSync, readFileSync } = await import('node:fs');
+  const { DATA } = await import('../store.mjs');
+  const { join } = await import('node:path');
+  const file = join(DATA, 'social-exp.json');
+  const backup = readFileSync(file, 'utf-8');
+  try {
+    const seed = Array.from({ length: 6 }, (_, i) => ({ id: `b${i}`, text: `热度测试经验${i}号遇到事就这么接`, source: 'manual', at: '2026-11-01', n: 1 }));
+    writeFileSync(file, JSON.stringify({ list: seed }));
+    const picked = socialexp.pick(socialexp.readExp(), 3, T, true); // 模拟 expText 的记账路
+    assert.equal(picked.length, 3);
+    // learn 早退（没社交素材）也要结算 bump
+    const r = await socialexp.learn({ acts: [], today: T });
+    assert.equal(r.bumped, 3, '三条被用过的 n+1');
+    const after = socialexp.readExp();
+    for (const p of picked) assert.equal(after.list.find((x) => x.id === p.id).n, 2, `${p.id} 热度涨到 2`);
+    assert.equal(after.list.filter((x) => x.n === 1).length, 3, '没被选中的三条 n 不变');
+    // 第二次 learn 没有新记账，不该再涨
+    const r2 = await socialexp.learn({ acts: [], today: T });
+    assert.equal(r2.bumped, 0, '不重复 bump');
+    assert.equal(socialexp.readExp().list.find((x) => x.id === picked[0].id).n, 2, '还是 2');
+  } finally {
+    writeFileSync(file, backup);
+  }
+});
+
 test('pick：同一天选出同一批（缓存约束），条数对', () => {
   for (let i = 0; i < 10; i++) socialexp.add(`社交心得第${i}条，遇到这种情况就这么接`, 'manual', T);
   const e = socialexp.readExp();

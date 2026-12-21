@@ -53,9 +53,11 @@ export function absorb(e, texts, source, today = localDate()) {
     list.push({ id: newId(), text, source, at: today, n: 1 });
     added++;
   }
-  // 超上限：先挤 n 最小的，n 同则挤最旧的——新经验要有机会进来，老经验靠 n 证明自己
+  // 超上限：先挤 n 最小的，n 同则挤最旧的——新经验要有机会进来，老经验靠 n 证明自己。
+  // 日期比较是「保留新的」：a 比 b 旧时返回正数，让 b 排前面、a 落到 slice 外被挤掉。
+  // （旧写法 `a.at < b.at ? -1 : 1` 方向反了，n 全为 1 时会把新挤掉、留最旧的——2026-12-21 实测）
   const kept = list
-    .sort((a, b) => (b.n - a.n) || (a.at < b.at ? -1 : 1))
+    .sort((a, b) => (b.n - a.n) || (a.at < b.at ? 1 : -1))
     .slice(0, KEEP);
   return { list: kept, added };
 }
@@ -87,19 +89,42 @@ function seededShuffle(arr, seed) {
   return a;
 }
 
+// 当天被挑进 prompt 的经验 id：pick 是每条消息都调的只读路径，只在这里记内存，不写盘。
+// 每晚 learn 收摊时统一把「被用过的」n+1 落库（一天一次写盘，n 才从死字段变成真实热度）。
+const usedToday = new Set();
+
 /** 今天轮到的几条：日期稳定（缓存友好），优先 n 高的——按 n 排一遍再洗牌 */
-export function pick(e = readExp(), k = 3, today = localDate()) {
+export function pick(e = readExp(), k = 3, today = localDate(), track = false) {
   const list = (e.list || []);
   if (!list.length) return [];
   const byWeight = [...list].sort((a, b) => b.n - a.n).slice(0, Math.max(k * 2, 6));
-  return seededShuffle(byWeight, today).slice(0, k);
+  const rows = seededShuffle(byWeight, today).slice(0, k);
+  // 只有聊天/社交起草那条路（expText）传 track=true；面板「今天轮到」预览不记，免得看一眼也算用过
+  if (track) for (const r of rows) usedToday.add(r.id);
+  return rows;
 }
 
 /** 给聊天 / 社交起草用：今天轮到的几条经验。主动口吻——是她自己的处世心得，不是课本 */
 export function expText(k = 3, today = localDate()) {
-  const rows = pick(readExp(), k, today);
+  const rows = pick(readExp(), k, today, true);
   if (!rows.length) return '';
   return `你自己攒下的接人待物经验（都是你从自己的社交里悟出来的）：${rows.map((r) => `${r.text}`).join('；')}。接话时想想有没有用得上的，有就自然照着做；没有就跳过。`;
+}
+
+/** 睡前收摊：把当天被用过（挑进过 prompt）的经验 n+1 落库；n 越高越不容易被挤掉。
+ *  返回 bump 的条数。没有用过的不写盘。注意只加已有 id，不碰新蒸馏进来的条目。 */
+export function bumpUsed(today = localDate()) {
+  if (!usedToday.size) return 0;
+  const e = readExp();
+  let bumped = 0;
+  const list = e.list.map((x) => {
+    if (!usedToday.has(x.id)) return x;
+    bumped++;
+    return { ...x, n: (Number(x.n) || 0) + 1 };
+  });
+  if (bumped) writeExp({ list });
+  usedToday.clear();
+  return bumped;
 }
 
 // ─── 每晚蒸馏：跟着睡前反思跑 ────────────────────────────────
@@ -124,8 +149,10 @@ function todaySocialActs(acts, today) {
  * remember：mind.remember，蒸馏出经验时写进记忆，QQ 里的她也知道自己又悟了什么。
  */
 export async function learn({ remember, acts = [], today = localDate() } = {}) {
+  // 先把当天被挑用过的心得 n+1 落库——放在早退之前，没社交素材的日子也照常结算热度
+  const bumped = bumpUsed(today);
   const evidence = todaySocialActs(acts, today);
-  if (evidence.length < 2 || !llm.llmReady()) return { fresh: [] }; // 今天没什么社交：不调模型
+  if (evidence.length < 2 || !llm.llmReady()) return { fresh: [], bumped }; // 今天没什么社交：不调模型
   let j;
   try {
     const out = await llm.chat([
@@ -142,9 +169,9 @@ ${evidence.map((t) => `- ${llm.fence(t, 90)}`).join('\n')}
   } catch { return { fresh: [] }; }
   const e = readExp();
   const { list, added } = distill(e, j, today);
-  if (!added) return { fresh: [] };
+  if (!added) return { fresh: [], bumped };
   const fresh = list.filter((r) => r.at === today && r.source === 'nightly').slice(-added);
   writeExp({ list });
   if (remember) for (const r of fresh) remember(`我（肥鱼）悟了一条社交心得：${r.text}`);
-  return { fresh };
+  return { fresh, bumped };
 }

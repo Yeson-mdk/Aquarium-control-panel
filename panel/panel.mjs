@@ -733,12 +733,13 @@ const routes = {
   'POST /api/qq/fact/delete': async (_q, b) => { owner.removeFact(String(b.id || '')); return qq.status(); },
   'POST /api/qq/fact/update': async (_q, b) => { owner.updateFact(String(b.id || ''), String(b.text || '')); return qq.status(); },
   // 试听嗓音：面板「她的嗓音」旁边点一下，走统一出口合成一句现场放。
-  // text 可传（测试句），voice 传微软音色 id（降级时用，空 = 默认）；provider 按配置走，不在此覆盖，
-  // 保证试听听到的就是她线上真正会用的声线和降级链。
+  // text 可传（测试句），voice 传微软音色 id（降级时用，空 = 默认）；
+  // emotion 传哭腔档位（voice-emotion 的 key），只在 BreezeBlue 下生效，微软忽略；
+  // provider 按配置走，不在此覆盖，保证试听听到的就是她线上真正会用的声线和降级链。
   'POST /api/qq/voice-test': async (_q, b) => {
     const { ttsMp3 } = await import('./qq/tts.mjs');
     const text = String(b.text || '你好呀，我是蓝色大肥鱼，听听我的新声音～');
-    const { buf, provider, fellBack } = await ttsMp3(text, b.voice || '');
+    const { buf, provider, fellBack } = await ttsMp3(text, b.voice || '', b.emotion || '');
     return { audio: buf.toString('base64'), provider, fellBack };
   },
   // 语音诊断：当前用谁、概率/上限、降级了几次（只回布尔和统计，不回 Key）

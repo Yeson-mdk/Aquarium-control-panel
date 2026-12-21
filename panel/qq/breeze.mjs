@@ -7,8 +7,11 @@
  * 失败一律抛错，由上层 tts.mjs 决定降级到哪里；这里不重试、不吞错。
  */
 import { readSecrets } from '../store.mjs';
+import { emotionOf } from './voice-emotion.mjs';
 
 const ENDPOINT = 'https://api.breeze.blue/v1/text-to-speech';
+// instructions 官方上限 1000 字符；词库里每条都远小于此，这里只做防御性截断。
+const MAX_INSTRUCTIONS = 1000;
 export const DEFAULT_VOICE_ID = 'voc_8yud7hz7c9q2'; // 大肥鱼·迷糊版（正式 voc_ ID，不是 gvi_ 预览）
 const TIMEOUT_MS = 20000;
 
@@ -20,8 +23,9 @@ export const hasBreezeKey = () => !!String(readSecrets().breezeApiKey || '').tri
  * @param {string} text 要说的话（上层已经过滤过 markdown 符号）
  * @param {string} voiceId 音色 ID，空 = 默认大肥鱼
  * @param {string} apiKey 显式传入（试听时用）；不传就从 secrets.json 读
+ * @param {string} emotion 情绪档位（voice-emotion 的 key）；空 / 非法 = 老行为，不传 instructions
  */
-export async function breezeMp3(text, voiceId = '', apiKey = '') {
+export async function breezeMp3(text, voiceId = '', apiKey = '', emotion = '') {
   const key = String(apiKey || readSecrets().breezeApiKey || '').trim();
   if (!key) throw new Error('BreezeBlue 没配 API Key');
   const id = String(voiceId || DEFAULT_VOICE_ID).trim();
@@ -34,6 +38,16 @@ export async function breezeMp3(text, voiceId = '', apiKey = '') {
   // 官方限长 1000 字符；留余量，超了直接拒（上层本就有 140 字截断，正常到不了）
   if (body.length > 1000) throw new Error(`BreezeBlue 文本太长（${body.length} 字）`);
 
+  // 情绪提示词走官方的 instructions 字段（表演指令），不是塞进 text——
+  // 塞进 text 会被念出来，效果完全相反。台词一个字不动，只多这一个字段。
+  // guidance_scale 控制跟随强度：情绪档位 2~3（官方建议情绪场景 1~3 起步）。
+  const payload = { text: body };
+  const expr = emotionOf(emotion);
+  if (expr) {
+    payload.instructions = String(expr.instructions).slice(0, MAX_INSTRUCTIONS);
+    payload.voice_settings = { guidance_scale: Number(expr.guidanceScale) || 2 };
+  }
+
   const url = `${ENDPOINT}/${encodeURIComponent(id)}?output_format=mp3`;
   let res;
   try {
@@ -44,7 +58,7 @@ export async function breezeMp3(text, voiceId = '', apiKey = '') {
         'content-type': 'application/json',
         accept: 'audio/mpeg',
       },
-      body: JSON.stringify({ text: body }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (e) {

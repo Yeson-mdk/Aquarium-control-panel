@@ -186,6 +186,14 @@ test('语音话术：send_voice 说明和号主私聊 HOW 都要求别把天气/
   assert.match(prompts.HOW, /语音里只说眼下最想说的那点/, '号主私聊 HOW 也提了一句');
 });
 
+test('语音话术：标点情绪默认每句都用，哭腔仍要情绪明显才选', () => {
+  const v = brain.toolDefs().find((t) => t.function.name === 'send_voice');
+  assert.match(v.function.description, /每条语音都要用标点和语气词带出情绪/, '标点层是默认档');
+  assert.match(v.function.description, /不用等情绪明显/, '不用攒到情绪明显才写');
+  assert.doesNotMatch(v.function.description, /别每句都塞/, '旧的压制话术已去掉');
+  assert.match(v.function.parameters.properties.emotion.description, /只在情绪真的很明显时选一个/, '哭腔仍要等情绪');
+});
+
 test('tidyReply：去掉 markdown 和「已更新日志」的尾巴', () => {
   assert.equal(brain.tidyReply('**好呀**，早点睡\n\n**已更新今日日志**\n新增：xx'), '好呀，早点睡\n\n新增：xx');
 });
@@ -930,6 +938,23 @@ test('拍一拍时间闸：上一句距今太久就不回看、不调模型；�
   resetTuning();
   qq.stop();
 });
+test('send_voice：哭腔档位进参数表和 out.voice，非法值静默兜底', async () => {
+  const def = brain.toolDefs().find((t) => t.function.name === 'send_voice');
+  assert.deepEqual(def.function.parameters.properties.emotion.enum, ['cry', 'hold', 'plead', 'comfort']);
+
+  const out = { peerKey: 'p:123' };
+  await brain.runTool('send_voice', { text: '我没哭，真的没哭', emotion: 'hold' }, out);
+  assert.equal(out.voice.emotion, 'hold', '合法档位跟着语音走');
+
+  const bad = { peerKey: 'p:123' };
+  await brain.runTool('send_voice', { text: '你好', emotion: '随便写' }, bad);
+  assert.equal(bad.voice.emotion, '', '非法档位不污染 API 请求');
+
+  const none = { peerKey: 'p:123' };
+  await brain.runTool('send_voice', { text: '你好' }, none);
+  assert.equal(none.voice.emotion, '', '不传就是老行为');
+});
+
 test('公共模式工具门禁：语音放行，号主专属的照样拦', async () => {
   const out = { peerKey: 'p:123' };
   assert.equal(await brain.runTool('send_voice', { text: '晚安啦' }, out), '好，会跟回复一起发');

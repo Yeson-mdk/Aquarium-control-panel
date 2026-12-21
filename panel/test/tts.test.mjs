@@ -6,7 +6,7 @@ import { writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 const tts = await import('../qq/tts.mjs');
-const { writeConfig, writeState, readState } = await import('../store.mjs');
+const { writeConfig, writeState, readState, writeSecrets } = await import('../store.mjs');
 
 const CFG = join(DATA, 'config.json');
 const STATE = join(DATA, 'state.json');
@@ -76,6 +76,36 @@ test('voiceGate：没有语音候选就原样返回（模型没打算发就打�
   const out = { text: '普通回复', voice: null };
   const r = tts.voiceGate(out, '', () => 0);
   assert.deepEqual(r, out);
+});
+
+test('voiceGate：明确点播时保住 emotion 档位（重建 voice 对象别把哭腔丢了）', () => {
+  reset({ ttsVoiceChance: 0 });
+  const out = { text: '', voice: { text: '我没哭，真的没哭', voice: 'Meijia', emotion: 'hold' } };
+  const r = tts.voiceGate(out, '说句话听听', () => 0.99);
+  assert.ok(r.voice, '点播无视概率');
+  assert.equal(r.voice.emotion, 'hold', '哭腔档位跟着走');
+});
+
+test('ttsMp3 / ttsBuffer：emotion 一路透传到 BreezeBlue', async () => {
+  reset({ ttsProvider: 'breeze' });
+  writeSecrets({ breezeApiKey: 'brz_test_key' });
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    calls.push({ url, opts });
+    const b = Buffer.from('audio-bytes');
+    return { ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) };
+  };
+  try {
+    const r = await tts.ttsMp3('我没哭，真的没哭', 'Meijia', 'hold');
+    assert.equal(r.provider, 'breeze');
+    assert.match(JSON.parse(calls[0].opts.body).instructions, /哽咽|鼻音/, 'ttsMp3 把档位带到了 API');
+
+    await tts.ttsBuffer('对不起嘛', 'Meijia', 'plead');
+    assert.match(JSON.parse(calls[1].opts.body).instructions, /委屈|颤音/, 'ttsBuffer 也透传');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('ttsView：回传配置但不回传 Key', () => {

@@ -12,6 +12,7 @@ import * as owner from './owner.mjs';
 import * as meme from './meme.mjs';
 import * as dsh from './dsh.mjs';
 import { ttsBuffer } from './tts.mjs';
+import { EMOTION_KEYS } from './voice-emotion.mjs';
 import {
   ROOT, readConfig, readReview, readTasks, addTask, updateTask, readState, setPause, clearPause,
   localDate, logAction,
@@ -111,8 +112,9 @@ export function toolDefs() {
       en: { type: 'string', description: '一个英文小写词，比如 meng' }, zh: { type: 'string', description: '一两个中文字，比如 萌' },
       when: { type: 'string', description: '什么心情或场合用这张，一句话 20 字内。写宽一点，像「委屈想撒娇的时候」——别写成「只有被问到X才用」的窄触发，那样你日常永远轮不上它；以后你挑表情包看的就是它' },
     }, ['en', 'zh', 'when']),
-    fn('send_voice', '发一条语音（跟你的回复一起发）。text 是要说的话，像说话，30 秒内，不要表情符号。情绪靠标点和语气词带出来：急切用短句叠字，试探句中留「……」，想软就在句尾加呀/啦/嘛，真上头才用感叹词加叹号。只在情绪明显时才这么写，别每句都塞——塞多了就嗲了。语音只说当下最想说的那点——别把天气、几份叮嘱、碎感想一起塞进去，想多说留到文字或下一轮。语音本身就是那条消息：说了语音，回复文字里就别再把同样的话打一遍（写了也一样，程序只发语音）', {
+    fn('send_voice', '发一条语音（跟你的回复一起发）。text 是要说的话，像说话，30 秒内，不要表情符号。每条语音都要用标点和语气词带出情绪，这是默认档、不用等情绪明显：急切用短句叠字，试探句中留「……」，想软就在句尾加呀/啦/嘛，真上头才用感叹词加叹号。按当下心情挑一个顺手的，别整条平铺直叙一个标点都没有。情绪再往前一步，可以选 emotion 加一层哭腔（台词不用改，只有飞鱼声线吃这个）；它跟标点那层是叠加的，不是二选一，但别动不动就哭。语音只说当下最想说的那点——别把天气、几份叮嘱、碎感想一起塞进去，想多说留到文字或下一轮。语音本身就是那条消息：说了语音，回复文字里就别再把同样的话打一遍（写了也一样，程序只发语音）', {
       text: { type: 'string' }, voice: { type: 'string', enum: VOICES, description: '默认 Meijia，偏温柔' },
+      emotion: { type: 'string', enum: EMOTION_KEYS, description: '哭腔档位：cry=带哽咽的小哭腔；hold=嘴硬否认但强忍眼泪；plead=做错事撒娇求饶；comfort=受委屈绷不住求安慰。只在情绪真的很明显时选一个，普通话不填' },
     }, ['text']),
     fn('remember', '记住一件关于号主的事（以后每次聊天都会带着）。一句话、第三人称', {
       text: { type: 'string' }, kind: { type: 'string', enum: owner.KINDS },
@@ -378,7 +380,11 @@ export async function runTool(name, args, out) {
     case 'send_voice': {
       const text = String(a.text || '').replace(/[*_#`]/g, '').trim().slice(0, 140);
       if (!text) return '没有要说的话';
-      out.voice = { text, voice: VOICES.includes(a.voice) ? a.voice : 'Meijia' };
+      out.voice = {
+        text,
+        voice: VOICES.includes(a.voice) ? a.voice : 'Meijia',
+        emotion: EMOTION_KEYS.includes(a.emotion) ? a.emotion : '',
+      };
       return '好，会跟回复一起发';
     }
     case 'list_songs': {
@@ -747,8 +753,8 @@ export function cleanMemeQuery(raw) {
 
 // ─── 语音：统一出口 → mp3 → base64（NapCat 自己转成 QQ 的语音格式） ────────
 // 走 tts.mjs：按配置选 BreezeBlue 专属声线或微软，失败自动降级；见 tts.mjs
-export async function voiceB64(text, voice = 'Meijia') {
-  return (await ttsBuffer(text, voice)).toString('base64');
+export async function voiceB64(text, voice = 'Meijia', emotion = '') {
+  return (await ttsBuffer(text, voice, emotion)).toString('base64');
 }
 
 export function stickerB64(name) {

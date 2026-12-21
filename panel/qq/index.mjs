@@ -571,7 +571,7 @@ async function deliver(out, peer = 'owner') {
   if (out.voice) {
     // 语音合成 + NapCat 转格式要好几秒，文字已经先发出去了：这步不压着 busy（不然下一批的回复
     // 得等语音转完才开始想），合成完进发送链自己追上来；发不出去再打字补上
-    brain.voiceB64(out.voice.text, out.voice.voice)
+    brain.voiceB64(out.voice.text, out.voice.voice, out.voice.emotion)
       .then((b64) => sendSeg([seg.record(b64)], out.voice.text, 'voice', peer))
       .catch(async (e) => {
         console.error('[qq] 语音', e.message);

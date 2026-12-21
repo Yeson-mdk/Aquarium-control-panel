@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import './_env.mjs';
 import { writeConfig, writeSecrets } from '../store.mjs';
 import * as mind from '../mind.mjs';
+import * as memory from '../memory.mjs';
 import * as context from '../qq/context.mjs';
 import * as brain from '../qq/brain.mjs';
+import { HOW, HOW_PUBLIC, HOW_GROUP, FACT_RULE } from '../qq/prompts.mjs';
 
 writeSecrets({ llmApiKey: 'sk-test' });
 writeConfig({ qq: { ownerQQ: '999' } });
@@ -28,6 +30,20 @@ test('C7.3 纯拼装：不写 mind 状态，不写记忆（调用前后快照一
   await context.contextText('随便问我点什么', '999', 'owner');
   const after = JSON.stringify(mind.readMind());
   assert.equal(after, before, 'contextText 只读不写');
+});
+
+test('C7.4b 召回块带「拿来用」指令（方案A），且锚点标题一字未改、四处引用不落空', async () => {
+  // 造一条能被命中的记忆，让 recallText 非空、召回块真的拼出来
+  memory.add({ kind: 'watch', imp: 4, text: '召回锚点测试_抹茶recalldemo', keys: ['up:锚点UP'] });
+  const ctx = await context.contextText('抹茶recalldemo', '999', 'owner');
+  assert.ok(ctx.includes('## 跟这句话有关、你想起来的'), '锚点标题原样保留');
+  assert.ok(ctx.includes('顺着自然带一句'), '带「拿来用」的使用指令');
+  assert.ok(ctx.includes('别照搬原文复述'), '带防硬复述护栏');
+  assert.ok(ctx.includes('对不上的跳过，别硬塞'), '带防硬塞护栏');
+  // 四处引用「你想起来的」的规矩还在，锚点没断
+  for (const [name, p] of [['HOW', HOW], ['HOW_PUBLIC', HOW_PUBLIC], ['HOW_GROUP', HOW_GROUP], ['FACT_RULE', FACT_RULE]]) {
+    assert.ok(p.includes('你想起来的'), `${name} 仍引用锚点`);
+  }
 });
 
 test('C7.4 群名表只在号主面前展开', async () => {

@@ -4,6 +4,10 @@
  *   - breeze：BreezeBlue 专属飞鱼声线（要 Key），失败自动降级到微软
  *   - edge（默认）：微软 Edge TTS，零成本，跟改动前一模一样
  *
+ * emotion（哭腔档位）只对 breeze 生效：走 BreezeBlue 的 instructions 字段；
+ * 降级到微软时忽略它——Edge 没有这个字段，情绪仍靠文本标点 / 语气词带出来（12-11 那层）。
+ * 所以「要哭腔」和「要标点情绪」是两层、可叠加，不会互相顶掉。
+ *
  * 降级是「只对本次生效」：这次 Key 错了就这次用微软，下次配好了还会再试 BreezeBlue。
  * 降级原因写进 state.ttsFallback（面板可读），不写进聊天/日志正文，免得泄 Key 或吓到号主。
  */
@@ -38,13 +42,15 @@ function recordFallback(reason) {
 /**
  * 一段话 → mp3 Buffer。voice 是给微软用的对外嗓音名（Meijia/Flo/Eddy 或微软音色 id）。
  * provider=breeze 且失败时，自动退回微软，并返回 { buf, provider } 让调用方知道实际用了谁。
+ * @param {string} emotion 哭腔档位（voice-emotion 的 key），只对 breeze 生效
  * @returns {Promise<{buf: Buffer, provider: 'breeze'|'edge', fellBack: boolean}>}
  */
-export async function ttsMp3(text, voice = 'Meijia') {
+export async function ttsMp3(text, voice = 'Meijia', emotion = '') {
   if (providerOf() === 'breeze') {
     const c = readConfig().qq || {};
     try {
-      const buf = await breezeMp3(text, c.ttsVoiceId || DEFAULT_VOICE_ID);
+      // 第三个参数 apiKey 留空 = 从 secrets 读；第四个才是情绪档位
+      const buf = await breezeMp3(text, c.ttsVoiceId || DEFAULT_VOICE_ID, '', emotion);
       return { buf, provider: 'breeze', fellBack: false };
     } catch (e) {
       recordFallback(e.message);
@@ -57,8 +63,8 @@ export async function ttsMp3(text, voice = 'Meijia') {
 }
 
 /** 上面那层只要 mp3，给 tools.mjs / 试听端点用（保持原 voiceB64 签名习惯） */
-export async function ttsBuffer(text, voice = 'Meijia') {
-  return (await ttsMp3(text, voice)).buf;
+export async function ttsBuffer(text, voice = 'Meijia', emotion = '') {
+  return (await ttsMp3(text, voice, emotion)).buf;
 }
 
 // ── 概率闸门：在发送前按「入站原文 + 配置」决定这条回复走语音还是文字 ──
@@ -106,7 +112,8 @@ export function voiceGate(out, inbound = '', rand = Math.random) {
     const spoken = String(voiceText || text).replace(/[*_#`]/g, '').trim();
     if (spoken) {
       bumpVoice();
-      return { ...out, text: spoken, voice: { text: spoken, voice: v?.voice || 'Meijia' } };
+      // 展开 v 保住 emotion：号主点播时哭腔档位不能丢
+      return { ...out, text: spoken, voice: { ...v, text: spoken, voice: v?.voice || 'Meijia' } };
     }
   }
 
