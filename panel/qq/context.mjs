@@ -33,6 +33,7 @@ function todayLife(today = localDate()) {
 
 export async function contextText(message = '', qq = readConfig().qq.ownerQQ, peer = 'owner') {
   const m = mind.readMind();
+  const needHint = mind.needsText();
   const pause = readPause();
   const pending = readReview().filter((r) => r.status === 'pending').length;
   const allTasks = readTasks();
@@ -59,6 +60,9 @@ export async function contextText(message = '', qq = readConfig().qq.ownerQQ, pe
   return [
     `## 此刻\n${await sky.skyText().catch(() => `现在是 ${new Date().getHours()} 点。`)}`,
     `## 你自己\n${mind.stateText(m)}`,
+    // 批次⑤ D1：需求摘要独立拼这里，不走 stateText（那两处写 self 的 prompt 不能带短期态）。
+    // 只作倾向输入，不是命令；写 self 的两处 prompt 不带。
+    needHint && `## 这会儿的心思（只是倾向，顺着走就好，不是命令）\n${needHint}`,
     `## 你今天自己的经历（刷 B站 这些是你自己的事，不是他的）\n${todayLife() || '（今天还没刷）'}`,
     // 方案 A：召回块原本只有一句中性标题，模型（尤其推理弱的）会当背景资料扫过去不用。
   // 补一行「拿来用」的指令治「召回了但没用」，同时留「对不上就跳过、别硬塞」的分寸，

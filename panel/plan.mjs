@@ -149,6 +149,11 @@ async function runMorningPlan({ now = Date.now(), replan = false } = {}) {
   }
 
   const m = mind.readMind();
+  // 批次⑤ D1：需求摘要喂进晨间计划做软加权（倾向选某类时辰）；硬过滤只留「能量低不排 comment」。
+  // 不改 PLAN_TYPES 白名单、INNER_DAILY_MAX、replanToday() 的重排回退——那是现有骨架。
+  const needHint = mind.needsText(now);
+  const energy = mind.needsView(now).find((x) => x.key === 'energy');
+  const lowEnergy = !!energy && energy.value < energy.baseline - 15; // 能量明显偏低才硬拦 comment
   const insights = memory.memoryView(10).insights.slice(0, 5).map((x) => x.text);
   const yesterday = todayCounts(localDate(new Date(now - 86400_000)));
   const todos = readTasks().filter((t) => t.status === 'pending')
@@ -163,7 +168,7 @@ async function runMorningPlan({ now = Date.now(), replan = false } = {}) {
   try {
     out = await llm.chat([
       { role: 'system', content: `你在给一条B站账号排今天刷B站的计划。今天要安排的时辰：${listed}。每个时辰从这几种里挑一个：browse（随缘刷视频）、browse_like（刷 + 多点赞）、comment（刷 + 评论）、diary（写养鱼日记）、check（看回复和@）、rest（这个时辰歇着不发不刷）、reflect_self（想想最近的事、在心里归纳一下，不刷B站不对外说话）、idle_wander（发呆放空遐想一会，不刷B站不对外说话）${wxRule}。reflect_self 和 idle_wander 每天各最多排一个，多了就换成 rest。${wxCap}昨天做得多的今天排 rest 缓一缓。只输出 JSON：{"slots":[{"key":"时辰","type":"类型","goal":"这个时辰她想干什么，一句以内，没想法就空串"}]}。type 只能是上面${wxOn ? '九' : '八'}个之一，不许编别的。goal 写她自己的动机，不写命令、不提任何人的名字。` },
-      { role: 'user', content: `她最近的样子：${(m.persona?.text || '').slice(0, 200) || '（还没长出来）'}\n她最近的洞察：${insights.join('；') || '（还没有）'}\n昨天各做了几次：${JSON.stringify(yesterday)}\n待办：${todos.join('；') || '（没有）'}` },
+      { role: 'user', content: `她最近的样子：${(m.persona?.text || '').slice(0, 200) || '（还没长出来）'}\n她最近的洞察：${insights.join('；') || '（还没有）'}\n昨天各做了几次：${JSON.stringify(yesterday)}\n待办：${todos.join('；') || '（没有）'}${needHint ? `\n这会儿的心思：${needHint}排计划时顺着倾向选类型（想社交就多排 comment/check，想安静就多排 rest/reflect_self），只是倾向、不是硬规矩，也别因此漏掉必须做的。` : ''}${lowEnergy ? '\n她能量偏低，别排 comment（要评论的时辰换成 rest 或 browse 随缘刷）。' : ''}` },
     ], { maxTokens: 1600, temperature: 0.7, tag: 'plan' }); // 1600：一格带 60 字 goal 约 75 token，时辰加到 7 个再加 flash 前置就超 800（2026-11-16 实测截断），翻倍留余量
   } catch (e) {
     logAction({ kind: 'plan', source: SRC, ok: false, detail: '计划生成失败，今天按纯时辰表跑', error: e.message });
@@ -183,7 +188,8 @@ async function runMorningPlan({ now = Date.now(), replan = false } = {}) {
         if (!s) continue;
         const type = PLAN_TYPES.includes(x.type) ? x.type : null;
         if (!type) continue; // 白名单外（编造的类型）→ 该时辰按默认随缘刷
-        s.type = planTypeBlocked(type, cfg) ? 'rest' : type;
+        // D1 唯一硬过滤：能量明显偏低时 comment 回退 rest（prompt 没听也兜住）；其余需求只走 prompt 软加权
+        s.type = (planTypeBlocked(type, cfg) || (lowEnergy && type === 'comment')) ? 'rest' : type;
         const goal = s.type === 'rest' ? '' : String(x.goal || '').trim().slice(0, 60);
         if (goal) s.goal = goal; else delete s.goal; // 歇着的格子不留 goal
         if (replan) s.replanned = true;

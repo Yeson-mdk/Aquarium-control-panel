@@ -21,6 +21,7 @@ import { decideRate, calmMs, exemptKey } from './rate.mjs';
 import { voiceGate } from './tts.mjs';
 import { pokeFresh, pokeWindowMs, lastRealChatTs } from './poke-fresh.mjs';
 import * as memory from '../memory.mjs';
+import * as mind from '../mind.mjs';
 import * as perceive from './perceive.mjs';
 import * as recallCheck from '../recall-check.mjs';
 import * as fav from '../fav.mjs';
@@ -274,7 +275,8 @@ async function onMessage(ev) {
       // 每条自由插嘴的判定都落日志：分数、命中项、走没走仲裁——调参时全靠这份账。
       // kind=gate 独立成类（面板「插嘴裁决」板块），meta 带结构化字段方便板块直接画
       const logGate = (verdict, extra = '') => {
-        try { logAction({ kind: 'gate', source: 'auto', detail: `🎯 插嘴${verdict}：${decision.score} 分（${decision.reasons.join('、')}）${extra}「${text.slice(0, 30)}」`, meta: { verdict, score: decision.score, status: decision.status, reasons: decision.reasons, text: String(text || '').slice(0, 120), peer } }); } catch { /* 日志不挡正事 */ }
+        // D1：meta 带 needs 快照——验收时靠它区分「需求变化」与「闸抖动」（群 SKIP 率变化归因）
+        try { logAction({ kind: 'gate', source: 'auto', detail: `🎯 插嘴${verdict}：${decision.score} 分（${decision.reasons.join('、')}）${extra}「${text.slice(0, 30)}」`, meta: { verdict, score: decision.score, status: decision.status, reasons: decision.reasons, text: String(text || '').slice(0, 120), peer, needs: mind.needsSnapshot() } }); } catch { /* 日志不挡正事 */ }
       };
       if (decision.status === 'skip') {
         logGate('拦下');
@@ -414,14 +416,19 @@ async function flush(peer = 'owner') {
     // 放在 deliver 前面：闸门改的是 out 本身，后面 412 行的熔断名额判断也跟着用改后的结果
     out = voiceGate(out, joined);
     await deliver(out, peer);
-    if (free && (out?.text || out?.voice || out?.sticker)) { // 她真开口了才记熔断名额（SKIP 不算）
+    // 批次⑤ D1 回写钩子：只在这两处落需求——真开口记 chat，生成层 SKIP 记 skipped。
+    // 冷静窗/限流/熔断/仲裁拦下都在上面的 return 提前走了，到不了这里 → 天然不回写社交欲。
+    // 闸拦住 ≠ 被人冷落，混进需求层会把闸门抖动误读成社交挫败。
+    const spoke = !!(out?.text || out?.voice || out?.sticker);
+    try { mind.satisfyNeed(spoke ? 'chat' : 'skipped'); } catch { /* 需求回写失败不挡发消息 */ }
+    if (free && spoke) { // 她真开口了才记熔断名额（SKIP 不算）
       const G = tuning().gate;
       const mine = (herFreeRate.get(peer) || []).filter((t) => Date.now() - t < G.herRateWindowMin * 60_000);
       mine.push(Date.now());
       herFreeRate.set(peer, mine);
     } else if (free) {
       // 过了裁决她最后还是没吭声（SKIP）：也落一笔——不然号主看到「过闸」却等不到回话，不知道卡在哪
-      try { logAction({ kind: 'gate', source: 'auto', detail: `🤫 过了裁决，她想了想没搭话「${batch.map((b) => b.text).join(' / ').slice(0, 30)}」`, meta: { verdict: '没接', text: batch.map((b) => b.text).join(' / ').slice(0, 60), peer } }); } catch { /* 日志不挡正事 */ }
+      try { logAction({ kind: 'gate', source: 'auto', detail: `🤫 过了裁决，她想了想没搭话「${batch.map((b) => b.text).join(' / ').slice(0, 30)}」`, meta: { verdict: '没接', text: batch.map((b) => b.text).join(' / ').slice(0, 60), peer, needs: mind.needsSnapshot() } }); } catch { /* 日志不挡正事 */ }
     }
   } finally {
     c.busy = false;

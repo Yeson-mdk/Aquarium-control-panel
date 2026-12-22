@@ -300,6 +300,14 @@ async function renderDay(el) {
   }
   const state = [['心情', m.mood], ['最近着迷', m.obsession], ['还在想', m.thought], ['小目标', m.goal]]
     .filter(([, v]) => v).map(([k, v]) => `<div><span class="k">${k}</span>${esc(v)}</div>`).join('');
+  // 批次⑤ D1：需求读数（只展示当前值/基线/偏离，验收归因用；不写回、不进人设证据池）
+  const needsHtml = (d.needs || []).length ? `<details style="margin-top:10px"><summary class="small">📊 这会儿的心思<span class="muted"> · 基线之上越想做，满足后回落</span></summary>
+    <div class="tags" style="margin-top:8px">${d.needs.map((x) => {
+      const diff = Number(x.diff) || 0;
+      const tag = diff >= 8 ? '高' : diff <= -8 ? '低' : '平';
+      const cls = tag === '高' ? 'violet' : tag === '低' ? '' : 'muted';
+      return `<span class="chip ${cls}" title="基线 ${x.baseline} · 偏离 ${diff >= 0 ? '+' : ''}${diff}">${esc(x.label)} ${Math.round(x.value)} <span class="muted">(${tag})</span></span>`;
+    }).join('')}</div></details>` : '';
   const grown = m.interests.length ? `<div class="tags" style="margin-top:8px">${m.interests.map((x) => `<span class="chip violet" title="${esc(x.at)} 迷上的">${esc(x.kw)}</span>`).join('')}</div>` : '';
   const lines = [...d.thoughts.map((t) => ({ ts: t.ts, html: `<b>《${esc(t.title)}》</b>${t.dug ? ' <span class="chip">顺藤摸瓜</span>' : ''}${t.heard ? `<div class="small muted">🎧 ${esc(t.heard)}${t.up ? ` · UP：${esc(t.up)}` : ''}</div>` : ''}<div class="thought">💭 ${esc(t.thought)} <span class="muted">${'♥'.repeat(t.score || 0)}</span></div>`, bvid: t.bvid })),
     ...d.moments.filter((x) => x.kind !== 'dig').map((x) => ({ ts: x.ts, html: esc(x.detail) }))].sort((a, b) => (a.ts < b.ts ? -1 : 1));
@@ -320,7 +328,7 @@ async function renderDay(el) {
     </div></details>` : '';
   el.innerHTML = `<div class="card-h"><h2>🐟 她的一天</h2><span class="small muted">${m.updatedAt ? '更新于 ' + hm(m.updatedAt) : ''}</span></div>
     ${d.sky ? `<div class="small muted" style="margin-bottom:8px">🪟 ${esc(d.sky)}</div>` : ''}
-    <div class="mind-state">${state || '<span class="muted">还没刷过，心里空空的</span>'}</div>${grown}
+    <div class="mind-state">${state || '<span class="muted">还没刷过，心里空空的</span>'}</div>${needsHtml}${grown}
     ${lines.length ? `<ul class="tl compact" style="margin-top:10px">${lines.map((l) => `<li ${l.bvid ? `data-bvid="${esc(l.bvid)}" style="cursor:pointer"` : ''}><div class="time num">${hm(l.ts)}</div><div class="ico">•</div><div class="body">${l.html}</div></li>`).join('')}</ul>` : '<div class="empty">今天还没有心里话</div>'}
     ${m.self ? `<details style="margin-top:10px"><summary class="small">最近的她${last?.changed ? ` · ${esc(last.date)}：${esc(last.changed)}` : ''}</summary><p class="small">${esc(m.self)}</p>
       ${m.selfHistory.length > 1 ? `<div class="small muted">${m.selfHistory.slice(-8, -1).reverse().map((h) => `${esc(h.date)}${h.changed ? '：' + esc(h.changed) : ''}`).join('<br>')}</div>` : ''}</details>` : ''}
@@ -1049,10 +1057,19 @@ const TUNE_LABELS = {
   topic: [['base', '底分'], ['pass', '直接过闸 ≥'], ['review', '进仲裁 ≥'], ['image', '带图'], ['memeImg', '梗图分'], ['direct', '指向她'], ['asks', '带提问'], ['cmd', '短指令'], ['attack', '被点名怼'], ['continuation', '话题延续'], ['freshEvent', '新事件陈述（0=关）'], ['replyToMe', '回她的话'], ['replyWindowMin', '「回她的话」窗口（分）'], ['overlapBase', '接续起步'], ['overlapStep', '接续步进'], ['overlapCap', '接续封顶'], ['emotion', '纯情绪'], ['shortOnly', '短句无信息'], ['repeatText', '重复表述'], ['cooldownRepeat', '冷却期重复'], ['noInfo', '无新信息'], ['cooldownSec', '冷却期（秒）']],
   gate: [['debounceGroupMs', '群防抖（毫秒）'], ['debouncePrivateMs', '私聊防抖（毫秒）'], ['batchMaxWaitPrivateMs', '私聊合并最长等待（毫秒，0=关）'], ['batchMaxWaitGroupMs', '群合并最长等待（毫秒，0=关）'], ['batchMaxMsgs', '一批最多几条（0=不限）'], ['mergeSend', '一轮回复合成一条（0=拆条，1=一条，2=一条并成一句）'], ['jitterAmplitude', '抖动幅度（±比例 0~1）'], ['jitterFrequency', '抖动频率（0~1，0=关）'], ['jitterMinMs', '抖动范围下限（毫秒）'], ['jitterMaxMs', '抖动范围上限（毫秒）'], ['userRateWindowMin', '限流窗口（分钟）'], ['userRateMax', '窗口内最多回（次）'], ['herRateWindowMin', '她的熔断窗口（分钟）'], ['herRateMax', '窗口内她最多自由插嘴（句）'], ['pokeFreshSec', '拍一拍回头窗口（秒，0=关闸）'], ['pokeJitterRatio', '拍一拍窗口抖动（±比例）'], ['pokeFreshMinSec', '窗口下限（秒）'], ['pokeFreshMaxSec', '窗口上限（秒）']],
   fav: [['msgMax', '单条消息上限（±分）'], ['dayMax', '单日净分上限'], ['amp', '当天情绪放大倍数'], ['minDays', '老朋友α下限（天）'], ['lo', '好感下界'], ['hi', '好感上界'], ['decayEveryDays', '淡忘间隔（天）'], ['decayPer', '每次淡几分'], ['decayMax', '断太久一次最多淡'], ['keepDays', '走势留多少天']],
-  ctx: [['days', '聊天原文带几天（1~30）']],
+  ctx: [['days', '聊天原文带几天（1~30）'], ['charBudget', '原文窗口字符预算（0=不限）']],
   sticker: [['ownerEvery', '号主私聊几条配一图'], ['friendEvery', '好友私聊几条配一图'], ['groupEvery', '群聊几条配一图']],
+  // 批次⑤ D1 内生需求：五维各 3 个参数 + 告警阈值。data-tune 用 needs.<维度>.<参数> 三段式。
+  needs: [
+    ['social.baseline', '社交欲·基线'], ['social.decayPerHour', '社交欲·每小时回落'], ['social.satisfyDelta', '社交欲·聊一次涨'],
+    ['curiosity.baseline', '好奇心·基线'], ['curiosity.decayPerHour', '好奇心·每小时回落'], ['curiosity.satisfyDelta', '好奇心·见新东西涨'],
+    ['expression.baseline', '表达欲·基线'], ['expression.decayPerHour', '表达欲·每小时回落'], ['expression.satisfyDelta', '表达欲·说一次涨'],
+    ['solitude.baseline', '独处·基线'], ['solitude.decayPerHour', '独处·每小时回落'], ['solitude.satisfyDelta', '独处·自己待着涨'],
+    ['energy.baseline', '能量·基线（D10 接手动力学）'], ['energy.decayPerHour', '能量·每小时回落'], ['energy.satisfyDelta', '能量·歇一次涨'],
+    ['alertDeviation', '告警·偏离基线 ±N'], ['alertStreak', '告警·连续 N 次同向'],
+  ],
 };
-const TUNE_SEC_TITLE = { topic: '打分权重（加多少分 / 减多少分）', gate: '闸口与限流', fav: '好感（涨多快 · 淡多快）', ctx: '记忆窗口（原文带几天，更早的归摘要和记忆层）', sticker: '表情包频率（几条消息配一张，1~10，写进她的说明书）' };
+const TUNE_SEC_TITLE = { topic: '打分权重（加多少分 / 减多少分）', gate: '闸口与限流', fav: '好感（涨多快 · 淡多快）', ctx: '记忆窗口（原文带几天，更早的归摘要和记忆层）', sticker: '表情包频率（几条消息配一张，1~10，写进她的说明书）', needs: '内生需求（这会儿想社交/想静静；只调倾向不夺闸，改完即生效）' };
 async function pageTuning(main) {
   main.innerHTML = head('手感调参', '插嘴打分权重、限流、防抖、好感涨落都在这调。改完点保存立刻生效；拿不准就先用「试算」看一句话会怎么判。',
     '<button class="btn sm ghost" id="tuningResetAll">恢复默认</button>') +
@@ -1085,13 +1102,16 @@ async function pageTuning(main) {
         </aside>
       </div>
     </div>`;
-  const snapshot = (obj) => Object.entries(TUNE_LABELS).map(([sec, items]) => items.map(([k]) => obj[sec]?.[k]).join(',')).join('|');
+  // 路径取值/设值：兼容一层（gate.debounceGroupMs）与两层（needs.social.baseline）
+  const getAt = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+  const setAt = (obj, path, v) => { const ks = path.split('.'); let o = obj; for (let i = 0; i < ks.length - 1; i++) { if (!o[ks[i]] || typeof o[ks[i]] !== 'object') o[ks[i]] = {}; o = o[ks[i]]; } o[ks[ks.length - 1]] = v; };
+  const snapshot = (obj) => Object.entries(TUNE_LABELS).map(([sec, items]) => items.map(([k]) => getAt(obj?.[sec], k)).join(',')).join('|');
   const setStatus = (text, kind) => { const el = $('#tuneStatus'); if (!el) return; el.textContent = text; el.className = 'tune-status ' + (kind || ''); };
   let defaults = null;
   let saved = '';
   const collect = () => {
-    const body = { topic: {}, gate: {}, fav: {}, ctx: {}, sticker: {} };
-    document.querySelectorAll('[data-tune]').forEach((inp) => { const [sec, k] = inp.dataset.tune.split('.'); const v = Number(inp.value); if (Number.isFinite(v)) body[sec][k] = v; });
+    const body = { topic: {}, gate: {}, fav: {}, ctx: {}, sticker: {}, needs: {} };
+    document.querySelectorAll('[data-tune]').forEach((inp) => { const path = inp.dataset.tune; const v = Number(inp.value); if (Number.isFinite(v)) setAt(body, path, v); });
     return body;
   };
   const updateDiff = () => {
@@ -1099,22 +1119,22 @@ async function pageTuning(main) {
     const body = collect();
     const diff = [];
     for (const inp of $$('[data-tune]')) {
-      const [sec, k] = inp.dataset.tune.split('.');
-      const d = defaults[sec]?.[k], v = body[sec]?.[k];
-      if (v !== d) diff.push({ sec, k, d, v, label: TUNE_LABELS[sec]?.find(([kk]) => kk === k)?.[1] || `${sec}.${k}` });
+      const path = inp.dataset.tune;
+      const d = getAt(defaults, path), v = getAt(body, path);
+      if (v !== d) diff.push({ path, d, v, label: (() => { const [sec, ...rest] = path.split('.'); return TUNE_LABELS[sec]?.find(([kk]) => kk === rest.join('.'))?.[1] || path; })() });
     }
     const dirty = snapshot(body) !== saved;
     $('#tuneDiffCount').textContent = `${diff.length} 项`;
     $('#tuneDiff').innerHTML = diff.length
-      ? diff.map((x) => `<div class="tune-diff-row"><span class="tune-diff-name">${esc(x.label)}</span><span class="tune-diff-val">${x.d} → ${x.v}</span><button class="tune-restore" data-restore="${x.sec}.${x.k}" title="填回默认 ${x.d}">还原</button></div>`).join('')
+      ? diff.map((x) => `<div class="tune-diff-row"><span class="tune-diff-name">${esc(x.label)}</span><span class="tune-diff-val">${x.d} → ${x.v}</span><button class="tune-restore" data-restore="${x.path}" title="填回默认 ${x.d}">还原</button></div>`).join('')
       : '<span class="muted">还没改过，全是默认手感</span>';
     $$('[data-tune]').forEach((inp) => {
-      const [sec, k] = inp.dataset.tune.split('.');
-      inp.closest('.tune-field')?.classList.toggle('changed', body[sec][k] !== defaults[sec][k]);
+      const path = inp.dataset.tune;
+      inp.closest('.tune-field')?.classList.toggle('changed', getAt(body, path) !== getAt(defaults, path));
     });
     $$('.tune-sec').forEach((box) => {
       const sec = box.dataset.sec;
-      const n = (TUNE_LABELS[sec] || []).filter(([k]) => body[sec][k] !== defaults[sec][k]).length;
+      const n = (TUNE_LABELS[sec] || []).filter(([k]) => getAt(body[sec], k) !== getAt(defaults[sec], k)).length;
       const chip = $('.tune-chg', box);
       if (!chip) return;
       chip.textContent = `${n} 改`;
@@ -1124,11 +1144,11 @@ async function pageTuning(main) {
   };
   const render = (cur) => {
     $('#tuningGrid').innerHTML = Object.entries(TUNE_LABELS).map(([sec, items]) => {
-      const n = items.filter(([k]) => cur[sec][k] !== defaults[sec][k]).length;
+      const n = items.filter(([k]) => getAt(cur[sec], k) !== getAt(defaults[sec], k)).length;
       return `<details class="tune-sec" data-sec="${sec}" open>
         <summary><span class="tune-sec-t">${TUNE_SEC_TITLE[sec] || sec}</span><span class="tune-sec-meta"><span class="tune-n">${items.length} 项</span><span class="tune-chg${n ? ' on' : ''}">${n} 改</span></span></summary>
         <div class="cfg-grid tune-grid">${items.map(([k, label]) => {
-          const v = cur[sec][k], d = defaults[sec][k];
+          const v = getAt(cur[sec], k), d = getAt(defaults[sec], k);
           return `<div class="tune-field${v !== d ? ' changed' : ''}" data-key="${sec}.${k}">
             <label class="f">${esc(label)}</label>
             <div class="tune-field-row"><input type="number" step="any" data-tune="${sec}.${k}" value="${v}" autocomplete="off"><span class="tune-def" title="默认值">${d}</span></div>
@@ -1136,7 +1156,7 @@ async function pageTuning(main) {
         }).join('')}</div>
       </details>`;
     }).join('');
-    $('#tuneRaw').value = JSON.stringify({ topic: cur.topic, gate: cur.gate, fav: cur.fav, ctx: cur.ctx, sticker: cur.sticker }, null, 2);
+    $('#tuneRaw').value = JSON.stringify({ topic: cur.topic, gate: cur.gate, fav: cur.fav, ctx: cur.ctx, sticker: cur.sticker, needs: cur.needs }, null, 2);
     saved = snapshot(cur);
     updateDiff();
     $('#tuningMsg').textContent = '';
@@ -1147,10 +1167,10 @@ async function pageTuning(main) {
   $('#tuneDiff').addEventListener('click', (e) => {
     const b = e.target.closest('[data-restore]');
     if (!b || !defaults) return;
-    const [sec, k] = b.dataset.restore.split('.');
-    const inp = document.querySelector(`[data-tune="${sec}.${k}"]`);
+    const path = b.dataset.restore;
+    const inp = document.querySelector(`[data-tune="${path}"]`);
     if (!inp) return;
-    inp.value = defaults[sec][k];
+    inp.value = getAt(defaults, path);
     updateDiff();
     toast('已填回默认值，记得保存');
   });

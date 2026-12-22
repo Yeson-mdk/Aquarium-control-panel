@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DATA } from '../store.mjs';
+import { NEEDS_DEFAULTS, NEED_KEYS } from '../needs.mjs';
 
 export const DEFAULTS = {
   topic: {
@@ -95,6 +96,16 @@ export const DEFAULTS = {
     friendEvery: 2,      // 三个场景各一份：号主私聊 / 好友私聊 / 群聊（2026-11-10 面板化）
     groupEvery: 3,
   },
+  // 批次⑤ D1 内生需求：五维的基线/每小时衰减/一次满足涨多少 + 告警阈值。
+  // 默认数字与 needs.mjs 的 NEEDS_DEFAULTS 同源（import 进来展开，别写两份对不上）。
+  // 需求是短期态，只写 mind.json、不进写 self 的 prompt；能量字段 D1 只持有，动力学留 D10。
+  needs: {
+    ...Object.fromEntries(NEED_KEYS.map((k) => [k, { ...NEEDS_DEFAULTS[k] }])),
+    alertDeviation: NEEDS_DEFAULTS.alertDeviation, // 偏离基线 ±N 才告警
+    alertStreak: NEEDS_DEFAULTS.alertStreak,       // 连续 N 次同向变动也告警（事件粒度，非小时粒度）
+    clampMin: NEEDS_DEFAULTS.clampMin,
+    clampMax: NEEDS_DEFAULTS.clampMax,
+  },
 };
 
 const FILE = () => join(DATA, 'tuning.json');
@@ -110,6 +121,19 @@ const merge = (base, over) => {
   return out;
 };
 
+// needs 是两层结构（每维 baseline/decayPerHour/satisfyDelta + 顶层告警阈值），
+// 沿用「只认数字、只认认识的键」的规矩：写坏文件也不会把需求顶飞。
+const mergeNeeds = (base, over) => {
+  const out = {};
+  for (const k of NEED_KEYS) out[k] = merge(base[k] || {}, over?.[k]);
+  for (const k of ['alertDeviation', 'alertStreak', 'clampMin', 'clampMax']) {
+    const v = Number(over?.[k]);
+    const d = Number(base[k]);
+    out[k] = Number.isFinite(v) ? v : (Number.isFinite(d) ? d : NEEDS_DEFAULTS[k]);
+  }
+  return out;
+};
+
 /** 当前生效参数（默认 ← tuning.json 覆盖）。读盘按 mtime 缓存，面板保存后下一秒就生效 */
 export function tuning() {
   try {
@@ -117,17 +141,17 @@ export function tuning() {
     if (cache.t && m === cache.mtime) return cache.t;
     let raw = {};
     try { raw = JSON.parse(readFileSync(FILE(), 'utf8')); } catch { /* 没写过/写坏了：全按默认 */ }
-    const t = { topic: merge(DEFAULTS.topic, raw.topic), gate: merge(DEFAULTS.gate, raw.gate), fav: merge(DEFAULTS.fav, raw.fav), memory: merge(DEFAULTS.memory, raw.memory), ctx: merge(DEFAULTS.ctx, raw.ctx), sticker: merge(DEFAULTS.sticker, raw.sticker) };
+    const t = { topic: merge(DEFAULTS.topic, raw.topic), gate: merge(DEFAULTS.gate, raw.gate), fav: merge(DEFAULTS.fav, raw.fav), memory: merge(DEFAULTS.memory, raw.memory), ctx: merge(DEFAULTS.ctx, raw.ctx), sticker: merge(DEFAULTS.sticker, raw.sticker), needs: mergeNeeds(DEFAULTS.needs, raw.needs) };
     cache = { mtime: m, t };
     return t;
   } catch {
     // 文件不存在等异常：返回默认（深拷贝一份，免得调用方改到 DEFAULTS）
-    return { topic: { ...DEFAULTS.topic }, gate: { ...DEFAULTS.gate }, fav: { ...DEFAULTS.fav }, memory: { ...DEFAULTS.memory }, ctx: { ...DEFAULTS.ctx }, sticker: { ...DEFAULTS.sticker } };
+    return { topic: { ...DEFAULTS.topic }, gate: { ...DEFAULTS.gate }, fav: { ...DEFAULTS.fav }, memory: { ...DEFAULTS.memory }, ctx: { ...DEFAULTS.ctx }, sticker: { ...DEFAULTS.sticker }, needs: mergeNeeds(DEFAULTS.needs, {}) };
   }
 }
 
 /** 面板保存用：全量写入（面板会先把各段都发齐），写完清缓存立即生效 */
-export function writeTuning({ topic, gate, fav, memory, ctx, sticker } = {}) {
+export function writeTuning({ topic, gate, fav, memory, ctx, sticker, needs } = {}) {
   const t = tuning();
   writeFileSync(FILE(), JSON.stringify({
     topic: merge(t.topic, topic),
@@ -136,12 +160,13 @@ export function writeTuning({ topic, gate, fav, memory, ctx, sticker } = {}) {
     memory: merge(t.memory, memory),
     ctx: merge(t.ctx, ctx),
     sticker: merge(t.sticker, sticker),
+    needs: mergeNeeds(t.needs, needs),
   }, null, 2));
   cache = { mtime: -1, t: null };
 }
 
 /** 恢复默认：把覆盖文件清空（保留空对象，mtime 变一下好让缓存失效） */
 export function resetTuning() {
-  writeFileSync(FILE(), JSON.stringify({ topic: {}, gate: {}, fav: {}, memory: {}, ctx: {}, sticker: {} }));
+  writeFileSync(FILE(), JSON.stringify({ topic: {}, gate: {}, fav: {}, memory: {}, ctx: {}, sticker: {}, needs: {} }));
   cache = { mtime: -1, t: null };
 }

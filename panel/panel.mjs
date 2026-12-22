@@ -446,7 +446,7 @@ const routes = {
   // GET 版是给排查用的：浏览器地址栏直接开 /api/tuning 就能看到参数 JSON（写操作仍只收 POST）
   'GET /api/tuning': async () => ({ defaults: tuningMod.DEFAULTS, current: tuningMod.tuning() }),
   'POST /api/tuning': async () => ({ defaults: tuningMod.DEFAULTS, current: tuningMod.tuning() }),
-  'POST /api/tuning/save': async (_q, b) => { tuningMod.writeTuning({ topic: b?.topic || {}, gate: b?.gate || {}, fav: b?.fav || {}, ctx: b?.ctx || {}, sticker: b?.sticker || {} }); return { current: tuningMod.tuning() }; },
+  'POST /api/tuning/save': async (_q, b) => { tuningMod.writeTuning({ topic: b?.topic || {}, gate: b?.gate || {}, fav: b?.fav || {}, ctx: b?.ctx || {}, sticker: b?.sticker || {}, needs: b?.needs || {} }); return { current: tuningMod.tuning() }; },
   'POST /api/tuning/reset': async () => { tuningMod.resetTuning(); return { current: tuningMod.tuning() }; },
   // 插嘴试算：拿一句话走一遍真打分。用没有历史的会话名，分数可复现，改完权重即改即看
   'POST /api/qq/topic-preview': async (_q, b) => {

@@ -26,7 +26,9 @@ import * as memory from './memory.mjs';
 import * as lingo from './lingo.mjs';
 import * as socialexp from './socialexp.mjs';
 import * as sky from './sky.mjs';
+import * as needs from './needs.mjs';
 import { alert } from './alert.mjs';
+import { tuning } from './qq/tuning.mjs';
 import { ROOT, DATA, localDate, logAction, readConfig, readActions, nowIso } from './store.mjs';
 
 const FILE = join(DATA, 'mind.json');
@@ -53,6 +55,9 @@ const EMPTY = {
   personaConflicts: [], // ④a 五级门控：conflict 只告警交号主裁决，绝不自动写进补丁
   personaDrifts: [], // ④a 漂移监控：相邻两版偏移超阈值的留底 [{ at, from, to, drift, text }]
   insightPending: [], // 审核池（mind.insightReview 开着才有）：待号主放行的洞察 [{ at, text, src }]
+  // 批次⑤ D1 内生需求态：五维短期状态，只写这里（mind.json），不写 memory.add()、不进写 self 的 prompt。
+  // 能量字段归 D1 持有；消耗/恢复/昼夜节律留给 D10（批次⑥），别在这里另起一份。
+  needs: null, // 首次读取时由 needs.freshNeeds() 初始化（at = 当前时刻）
   updatedAt: null,
 };
 
@@ -124,6 +129,59 @@ export function stateText(m = readMind()) {
     m.goal && `给自己定的小目标：${m.goal}`,
     m.self && `最近的你：${m.self}`,
   ].filter(Boolean).join('\n') || '（还没什么特别的状态）';
+}
+
+// ─── 批次⑤ D1：内生需求态（转出口，纯函数体在 needs.mjs） ──────────────
+// 注意：needs 不进 stateText()——stateText 被刷完整理(349)和睡前写 self(465) 用，
+// 那两处会把摘要写进 self → 喂给 ④a 人设门控证据池。需求是短期态，绕开那条线。
+const needTuning = () => tuning().needs;
+
+/** 读当前需求态（缺档/旧档补基线）。只读，不写盘。 */
+export function readNeeds(now = Date.now()) {
+  const m = readMind();
+  return needs.normalizeNeeds(m.needs, needTuning(), now);
+}
+
+/** 面板读数：五维当前值 + 基线 + 偏离（验收归因用） */
+export function needsView(now = Date.now()) {
+  return needs.needsView(readNeeds(now), needTuning(), now);
+}
+
+/**
+ * 给 prompt 的简短倾向文本（只是倾向不是命令）。空串表示全在基线、不必注入。
+ * 注入点：context.mjs 的 stateText 之后；plan.mjs 的晨间计划输入。
+ */
+export function needsText(now = Date.now()) {
+  return needs.needsText(readNeeds(now), needTuning(), now);
+}
+
+/**
+ * 一次经历后的需求回写：读 → 叠加 delta → 写回 mind.json。
+ * @param delta  { 维度: ±数值 }，见 needs.mjs 的 applyNeedDelta 注释
+ * @param source chat / background / worldx / skipped（记进 gate 日志归因；闸拦分支由调用方保证不调）
+ * 纯函数体在 needs.mjs，这里只负责落盘（needs 只写 mind.json）。
+ */
+export function applyNeedDelta(delta = {}, { source = 'chat', now = Date.now() } = {}) {
+  const m = readMind();
+  const next = needs.applyNeedDelta(m.needs, delta, needTuning(), now);
+  writeMind({ ...m, needs: next });
+  return next;
+}
+
+/** 按 source 回写（delta 由 needs.sourceDelta 集中定义）：聊天/刷视频/小镇/自己选沉默各回落到哪几维 */
+export function satisfyNeed(source, { now = Date.now() } = {}) {
+  return applyNeedDelta(needs.sourceDelta(source, needTuning()), { source, now });
+}
+
+/** 当前需求的轻量快照（gate 日志 meta 用，只回传五个数字，不回传 tuning） */
+export function needsSnapshot(now = Date.now()) {
+  const s = readNeeds(now);
+  return Object.fromEntries(needs.NEED_KEYS.map((k) => [k, s[k]]));
+}
+
+/** 需求告警判定（纯判定，不发送）：交给调用方走 alert.mjs 的 6h 去抖 */
+export function needsAlerts(now = Date.now()) {
+  return needs.needsAlert(readNeeds(now), needTuning(), now);
 }
 
 const { fence } = llm;
@@ -1089,7 +1147,7 @@ export function dayView() {
   const moments = acts.filter((a) => a.kind === 'mind' || a.kind === 'dig' || (a.kind === 'notify' && a.meta?.impulse) ||
     (a.ok && a.source === 'auto' && (a.kind === 'join' || (a.kind === 'reply_comment' && a.meta?.auto))))
     .map((a) => ({ ts: a.ts, kind: a.kind, detail: a.detail }));
-  return { mind: m, thoughts, moments, memory: memory.memoryView(15), lingo: lingo.readLingo().words, llm: llm.llmReady(), enabled: readConfig().mind.enabled };
+  return { mind: m, thoughts, moments, memory: memory.memoryView(15), lingo: lingo.readLingo().words, needs: needsView(), llm: llm.llmReady(), enabled: readConfig().mind.enabled };
 }
 
 /** 面板「她的一天」顶上那行窗外 */

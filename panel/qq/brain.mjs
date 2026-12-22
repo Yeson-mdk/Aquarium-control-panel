@@ -37,9 +37,22 @@ import { contextText } from './context.mjs'; // C7：上下文拼装拆到独立
 export { toolDefs, runTool, stickerB64, voiceB64, songB64, songList, songNames, selfiePool, cleanMemeQuery, hasSticker } from './tools.mjs';
 export { stickerSlot, resetStickerQuota, setStickerQuota } from './sticker-quota.mjs'; // 频率硬闸（测试用 reset/开关）
 export { contextText } from './context.mjs';
+export { echoReasoning }; // 思考链回传（测试用）
 
 // 好感打分规则正文在 prompts.mjs；这个是「没缀 [FAV] 标记」日志的限频时间戳（10 分钟一笔）
 let favWarnAt = 0;
+
+// ─── 思考型模型的多轮回传（2026-12-22）──────────────────────────
+// 不少 OpenAI 兼容网关的思考模式（grok-4.7 等）要求工具循环里把上一轮 assistant 消息的
+// reasoning_content 原样带回去，否则 400「The reasoning_content in the thinking mode
+// must be passed back」。DeepSeek 官方 reasoner 正相反——带了反而 400，所以留了开关：
+// 拿 DeepSeek 官方 reasoner 当聊天模型时，在 config.json 的 qq 段写 "passReasoning": false。
+// 模型没回思考链就什么都不加：非思考模型（deepseek-flash 等）零影响。
+const echoReasoning = (r) => {
+  if (readConfig().qq?.passReasoning === false) return {};
+  const rc = r?.raw?.reasoning_content;
+  return typeof rc === 'string' && rc ? { reasoning_content: rc } : {};
+};
 
 
 // ─── 人设：从角色卡里拿，保持一份 ─────────────────────────
@@ -648,7 +661,8 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
       console.error('[brain] 回复撞了输出上限被掐（maxTokens ' + cap + '），发出去的可能是半句');
     }
     if (!r.toolCalls.length) { out.text = tidyReply(r.content); out.favRaw = r.content; break; }
-    msgs.push({ role: 'assistant', content: r.content || '', tool_calls: r.toolCalls });
+    // 工具循环的 assistant 回推带上思考链（若网关回包里有）：思考模式网关要求原样回传，丢了会 400
+    msgs.push({ role: 'assistant', content: r.content || '', tool_calls: r.toolCalls, ...echoReasoning(r) });
     for (const c of r.toolCalls) {
       let args = {};
       try { args = JSON.parse(c.function?.arguments || '{}'); } catch { /* 当空 */ }
@@ -666,7 +680,7 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
     console.error('[qq] 命令重试：明说要图她没给，降温度再问一次');
     let r2 = await llm.chatRawWithFallback(msgs, { tools, maxTokens: 600, temperature: 0.4, tag: 'qq', essential: true, ...chat });
     for (let j = 0; j < 2 && r2.toolCalls?.length; j++) {
-      msgs.push({ role: 'assistant', content: r2.content || '', tool_calls: r2.toolCalls });
+      msgs.push({ role: 'assistant', content: r2.content || '', tool_calls: r2.toolCalls, ...echoReasoning(r2) });
       for (const c of r2.toolCalls) {
         let args = {};
         try { args = JSON.parse(c.function?.arguments || '{}'); } catch { /* 当空 */ }

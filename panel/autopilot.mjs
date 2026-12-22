@@ -102,6 +102,7 @@ let lastTick = Date.now();
 let timer = null;
 // 3.2 重排时机的状态：上一拍有没有在叫停 / 见过的最新 bot 任务时间
 let wasPaused = false;
+let needsAlertDay = ''; // D1 需求告警：每天最多检查一次（alert.mjs 内还有 6h 去抖，双保险）
 let seenBotTaskAt = 0;
 
 /** 定时任务（约定 appointment + 11-18 新 job 的 watch/task）都不算「号主又派了新活」，不参与时辰重排。
@@ -277,6 +278,15 @@ async function tick() {
   // 跨会话发媒体：建了没执行 / 发到一半进程没了的，自动补送一次
   retryOrphanMedia(now, readTasks());
   if (!live.running) mind.maybeReflect().catch(() => {});
+  // D1 需求飙高告警：每天查一次，复用 alert.mjs 的 6h 去抖（同 key 6h 内只报一次）。
+  // 触发条件在 needs.mjs：偏离基线 ±N 或连续 N 次同向。告警失败绝不影响主流程。
+  const today = localDate();
+  if (needsAlertDay !== today) {
+    needsAlertDay = today;
+    for (const a of mind.needsAlerts()) {
+      alert(`need:${a.key}`, `她最近${a.label}有点${a.value > a.baseline ? '高' : '低'}（${Math.round(a.value)}，基线 ${a.baseline}，${a.reason}），留意下要不要调手感参数`).catch(() => {});
+    }
+  }
   // 号主叫停了：叫停前就在刷的这一轮也停下（叫停之后他自己点的、派的照做）
   const pause = readPause(now);
   const resumed = wasPaused && !pause; // 3.2 重排时机一：叫停解除了，剩下的时辰重新排
@@ -894,6 +904,8 @@ export async function runSession({ reason = '手动', slotKey, videos, vipOnly =
 
     const text = summarize(summary, signal.aborted);
     logAction({ kind: 'session_end', source: SRC, detail: text, meta: summary });
+    // 批次⑤ D1：刷完一轮（背景感知）回写需求——好奇心回落（这轮见过了）。只写 mind.json。
+    try { mind.satisfyNeed('background'); } catch { /* 需求回写失败不挡刷B站 */ }
     live.step = '整理心情';
     await mind.afterSession(watchedList).catch(() => {});
     social.peekSoon(); // 刷完了，过几分钟瞄一眼消息
