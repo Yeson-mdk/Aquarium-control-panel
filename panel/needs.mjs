@@ -35,6 +35,11 @@ export const NEEDS_DEFAULTS = {
   alertStreak: 3,
   clampMin: 0,
   clampMax: 100,
+  // 满足冷却（分钟）：短时间内连续回写按间隔比例衰减，防群聊活跃时一晚上把需求砸到 clampMin 贴底
+  // （2026-12-22 线上实测：D1 上线头 10 分钟四维从基线砸到 0，decayPerHour 3~5 完全追不上）。
+  // 数学：高频回写下净回落速率 ≈ satisfyDelta / cooldownMin；取 120min 时社交欲约 -6/h、
+  // decay +3/h，净 -3/h，能撑过一整个活跃夜晚又不贴底。参数化可随时在 tuning.json 调。
+  satisfyCooldownMin: 120,
 };
 
 const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
@@ -165,8 +170,9 @@ export function needsView(state, tuningNeeds = {}, now = Date.now()) {
 }
 
 /**
- * 告警判定：某维偏离基线 ≥ alertDeviation，或连续 alertStreak 次同向变动。
- * 返回 { key, label, reason, value, baseline }[]；调用方拿去走 alert.mjs 的 6h 去抖 key。
+ * 告警判定：某维偏离基线 ≥ alertDeviation，或连续 alertStreak 次同向变动且当前值确实偏离。
+ * 能量维与 needsText 一致不告警：D1 无消耗事件，它只单调胀到 clampMax 钉死（2026-12-22 线上每日必报）。
+ * 返回 { key, label, reason, value, baseline, diff }[]；调用方拿去走 alert.mjs 去抖。
  * 纯判定，不发送、不写盘。
  */
 export function needsAlert(state, tuningNeeds = {}, now = Date.now()) {
@@ -175,15 +181,19 @@ export function needsAlert(state, tuningNeeds = {}, now = Date.now()) {
   const streak = Math.max(1, Math.floor(num(tuningNeeds.alertStreak, NEEDS_DEFAULTS.alertStreak)));
   const out = [];
   for (const k of NEED_KEYS) {
+    if (k === 'energy') continue; // D1 只持有数值，动力学是 D10 的事
     const p = paramsOf(tuningNeeds, k);
-    const diff = s[k] - p.baseline;
+    const diff = round(s[k] - p.baseline);
+    const row = { key: k, label: NEED_LABELS[k], reason: '', value: s[k], baseline: p.baseline, diff };
     if (Math.abs(diff) >= dev) {
-      out.push({ key: k, label: NEED_LABELS[k], reason: '偏离基线', value: s[k], baseline: p.baseline });
+      out.push({ ...row, reason: '偏离基线' });
       continue;
     }
+    // dirs 记的是 delta 事件方向，decay 的持续回升不写 dirs；若数值已回到基线附近，
+    // 残留的连续同向事件不再算异常（2026-12-22「好奇心 55、基线 55，却报有点低」）
     const dirs = Array.isArray(s.dirs?.[k]) ? s.dirs[k] : [];
-    if (dirs.length >= streak && dirs.slice(-streak).every((x) => x === dirs[dirs.length - 1])) {
-      out.push({ key: k, label: NEED_LABELS[k], reason: `连续 ${streak} 次同向`, value: s[k], baseline: p.baseline });
+    if (Math.abs(diff) >= 8 && dirs.length >= streak && dirs.slice(-streak).every((x) => x === dirs[dirs.length - 1])) {
+      out.push({ ...row, reason: `连续 ${streak} 次同向` });
     }
   }
   return out;

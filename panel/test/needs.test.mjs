@@ -7,8 +7,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './_env.mjs';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { DATA } from './_env.mjs';
 import { writeConfig, writeSecrets, readActions } from '../store.mjs';
 import * as needs from '../needs.mjs';
 import * as mind from '../mind.mjs';
@@ -128,5 +129,41 @@ test('N11 能量不进 needsText、前缀不重复（标题由注入点写）', 
   assert.ok(!/能量/.test(nt), '钉在 100 也不进提示——免得每条 prompt 永远带「能量有点高」的固定噪音（D10 再放开）');
   assert.ok(/社交欲有点高/.test(nt), '其它维度照常（100h 未满足 → 社交欲涨满）');
   assert.ok(!nt.startsWith('这会儿的心思'), 'needsText 只给维度列表，标题由注入点写，不重复出现');
+});
+
+test('N12 告警不报能量、数值回到基线后残留 dirs 不误报、返回 diff 定方向', () => {
+  const s0 = needs.freshNeeds(T, 0);
+  const pegged = needs.decayNeeds(s0, T, 100 * H);
+  assert.ok(!needs.needsAlert(pegged, T, 100 * H).some((x) => x.key === 'energy'), '能量钉 100 不告警（D10 再放开）');
+
+  // 复刻线上「好奇心 55、基线 55、连续 3 次同向」：三次 -12 后 decay 回升到基线，dirs 仍留 [-1,-1,-1]
+  let s = needs.applyNeedDelta(s0, { curiosity: -12 }, T, 0);
+  s = needs.applyNeedDelta(s, { curiosity: -12 }, T, 0);
+  s = needs.applyNeedDelta(s, { curiosity: -12 }, T, 0); // 19，偏离 -36
+  s = needs.decayNeeds(s, T, 9 * H); // 19 + 4/h × 9h = 55，回到基线
+  assert.equal(s.curiosity, 55, '回升到基线');
+  assert.deepEqual(s.dirs.curiosity, [-1, -1, -1], 'dirs 仍留三次负向');
+  assert.ok(!needs.needsAlert(s, T, 9 * H).some((x) => x.key === 'curiosity'), '数值已回基线，残留 dirs 不再误报');
+
+  const high = needs.needsAlert(needs.applyNeedDelta(s0, { social: 40 }, T, 0), T, 0);
+  assert.equal(high.find((x) => x.key === 'social').diff, 40, '带 diff 供文案定方向');
+});
+
+test('N13 高频回写有满足冷却：不把需求一晚砸到 clampMin', () => {
+  const now0 = Date.now();
+  // 前面 N8~N10 已把社交欲压低，这里重置到基线再从同一时刻起算
+  const mf = join(DATA, 'mind.json');
+  writeFileSync(mf, JSON.stringify({ ...JSON.parse(readFileSync(mf, 'utf8')), needs: needs.freshNeeds({}, now0) }));
+  const before = mind.readNeeds(now0).social; // 基线 50
+  // 连续 20 次 chat，每次间隔 1 分钟（复刻线上群聊高频过闸：10 分钟四维砸到 0）
+  for (let i = 1; i <= 20; i++) mind.satisfyNeed('chat', { now: now0 + i * 60_000 });
+  const after = mind.readNeeds(now0 + 20 * 60_000).social;
+  assert.ok(after > 35, `仅首次全额回落，之后冷却窗内几乎不叠加，实际 ${after.toFixed(2)}`);
+  // 隔 2 小时后再满足，冷却满，全额生效（readNeeds 是落盘快照，先 decay 到 t2 再比）
+  const t2 = now0 + 20 * 60_000 + 2 * 3600_000;
+  const decayedPre = needs.decayNeeds(JSON.parse(readFileSync(mf, 'utf8')).needs, {}, t2).social;
+  mind.satisfyNeed('chat', { now: t2 });
+  const post = mind.readNeeds(t2).social;
+  assert.ok(decayedPre - post >= 11.5, `冷却满后全额回落 -12，实际 ${(decayedPre - post).toFixed(2)}`);
 });
 

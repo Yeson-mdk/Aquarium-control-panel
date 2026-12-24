@@ -168,9 +168,23 @@ export function applyNeedDelta(delta = {}, { source = 'chat', now = Date.now() }
   return next;
 }
 
-/** 按 source 回写（delta 由 needs.sourceDelta 集中定义）：聊天/刷视频/小镇/自己选沉默各回落到哪几维 */
+/**
+ * 按 source 回写（delta 由 needs.sourceDelta 集中定义）：聊天/刷视频/小镇/自己选沉默各回落到哪几维。
+ * 满足冷却：needs.at 是上次真实回写时刻（decayNeeds 只改内存不写盘），距上次越近、本次边际回落越小。
+ * 高频群聊下净回落速率 ≈ satisfyDelta / satisfyCooldownMin，与 decayPerHour 同量纲，不再一晚砸到 0。
+ */
 export function satisfyNeed(source, { now = Date.now() } = {}) {
-  return applyNeedDelta(needs.sourceDelta(source, needTuning()), { source, now });
+  const m = readMind();
+  const tn = needTuning();
+  const delta = needs.sourceDelta(source, tn);
+  const cd = Number(tn.satisfyCooldownMin);
+  const cooldownMin = Number.isFinite(cd) ? cd : needs.NEEDS_DEFAULTS.satisfyCooldownMin;
+  const gapMin = cooldownMin > 0 ? Math.max(0, (now - Number(m.needs?.at || 0)) / 60000) : cooldownMin;
+  const factor = cooldownMin > 0 ? Math.min(1, gapMin / cooldownMin) : 1;
+  for (const k of Object.keys(delta)) if (delta[k] < 0) delta[k] = Math.round(delta[k] * factor * 100) / 100;
+  // 冷却窗内几乎没效果时不写盘：否则 at 会被推进，冷却永远刷不满
+  if (Object.values(delta).every((v) => Math.abs(v) < 0.5)) return needs.normalizeNeeds(m.needs, tn, now);
+  return applyNeedDelta(delta, { source, now });
 }
 
 /** 当前需求的轻量快照（gate 日志 meta 用，只回传五个数字，不回传 tuning） */

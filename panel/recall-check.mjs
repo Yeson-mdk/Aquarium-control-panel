@@ -59,6 +59,14 @@ export function trapLeak(q, hits) {
 // 从一条记忆挖「该想得起来」的查询：去掉「群·xxx」这类标签，取开头一段有辨识度的话
 const mineQ = (text) => String(text || '').replace(/^「[^」]*」/, '').replace(/^看了《/, '').slice(0, 10).trim();
 
+/** 跨对话探针查询：剥掉「群·xxxxx」/「群·xxxxx 日结：」前缀，只留正文中文，防长群号吃满查询窗口 */
+export const probeQuery = (text) => {
+  const body = String(text || '')
+    .replace(/^(?:「[^」]*」|群·\d+[^\n：:]*[：:])\s*/, '')
+    .replace(/^看了《/, '');
+  return (body.match(/[一-鿿]+/g) || []).join('').slice(0, 12).trim() || String(mineQ(text)).slice(0, 12).trim();
+};
+
 function load() {
   try { const c = JSON.parse(readFileSync(FILE, 'utf-8')); return Array.isArray(c.keep) ? c : null; } catch { return null; }
 }
@@ -130,9 +138,11 @@ export function runRecallCheck() {
     const probe = convs.get(ka);
     // 查询必须带内容：对话日结的文本以「群·xxxxx」标签开头，长群号能把 slice(0,12) 占满，
     // 查询只剩群号 → 同群条目相关度并列、探针挤不进 top3 → 误报「视角丢了」（2026-11-10 线上教训）
-    const q = String(mineQ(probe.text)).slice(0, 12).trim();
+    // 「视角丢了」的语义是「自己视角完全翻不到」，不是「没进 top3」，所以 own 放宽到 k=10；
+    // 探针查询再剥掉群号/日结标签，避免同群相关度全并列（2026-12-22 22:01 线上复现）
+    const q = probeQuery(probe.text);
     const leaked = memory.recall(q, { k: 3, scope: [kb], touch: false }).filter((e) => (e.keys || []).some((x) => x === ka));
-    const own = memory.recall(q, { k: 3, scope: [ka], touch: false }).some((e) => e.id === probe.id);
+    const own = memory.recall(q, { k: 10, scope: [ka], touch: false }).some((e) => e.id === probe.id);
     cross = { a: ka, b: kb, ok: !leaked.length && own };
     if (leaked.length) flags.push(`串场：${ka} 的内容从 ${kb} 的视角翻到了（${String(leaked[0].text).slice(0, 30)}…）`);
     if (!own) flags.push(`视角丢了：${ka} 自己的原文从 ${ka} 的视角翻不到了`);

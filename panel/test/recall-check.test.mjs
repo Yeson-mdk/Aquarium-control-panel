@@ -114,3 +114,16 @@ test('正常代谢不报警：合并/遗忘的档案还答得上；真删掉的�
   const f3 = JSON.parse(readFileSync(CHECK, 'utf-8'));
   assert.ok(!f3.keep.some((k) => k.id === gone.id), '死锚点被换掉');
 });
+
+test('群日结标签不占满探针查询窗口（2026-12-22 22:01 误报「视角丢了」）', () => {
+  const cases = [
+    ['群·1132348370 日结：1639 条 → 记了 8 条（imp 均值 2.8）', '条记了条均值'],
+    ['「群·1124893144」老朋友 说下周去钓鱼露营，装备都买好了', '老朋友说下周去钓鱼露营装'],
+    ['看了《冰岛极光延时》：绿得发紫，想存壁纸', '冰岛极光延时绿得发紫想存'],
+  ];
+  for (const [raw, expected] of cases) {
+    const q = rc.probeQuery(raw);
+    assert.ok(!q.includes('1132348370') && !q.includes('1124893144'), `群号不进探针查询：${q}`);
+    assert.equal(q, expected, `探针取正文中文：${raw.slice(0, 20)}`);
+  }
+});

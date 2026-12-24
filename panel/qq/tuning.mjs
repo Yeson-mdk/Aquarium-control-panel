@@ -105,6 +105,7 @@ export const DEFAULTS = {
     alertStreak: NEEDS_DEFAULTS.alertStreak,       // 连续 N 次同向变动也告警（事件粒度，非小时粒度）
     clampMin: NEEDS_DEFAULTS.clampMin,
     clampMax: NEEDS_DEFAULTS.clampMax,
+    satisfyCooldownMin: NEEDS_DEFAULTS.satisfyCooldownMin, // 满足冷却窗口（分钟）
   },
 };
 
@@ -126,7 +127,7 @@ const merge = (base, over) => {
 const mergeNeeds = (base, over) => {
   const out = {};
   for (const k of NEED_KEYS) out[k] = merge(base[k] || {}, over?.[k]);
-  for (const k of ['alertDeviation', 'alertStreak', 'clampMin', 'clampMax']) {
+  for (const k of ['alertDeviation', 'alertStreak', 'clampMin', 'clampMax', 'satisfyCooldownMin']) {
     const v = Number(over?.[k]);
     const d = Number(base[k]);
     out[k] = Number.isFinite(v) ? v : (Number.isFinite(d) ? d : NEEDS_DEFAULTS[k]);

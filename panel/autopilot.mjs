@@ -283,8 +283,11 @@ async function tick() {
   const today = localDate();
   if (needsAlertDay !== today) {
     needsAlertDay = today;
-    for (const a of mind.needsAlerts()) {
-      alert(`need:${a.key}`, `她最近${a.label}有点${a.value > a.baseline ? '高' : '低'}（${Math.round(a.value)}，基线 ${a.baseline}，${a.reason}），留意下要不要调手感参数`).catch(() => {});
+    const list = mind.needsAlerts();
+    // 合并成一条汇总告警：alert.mjs 的 6h 去抖按 key，原来 5 个不同 key 一次刷 5 条（2026-12-23 00:00）
+    if (list.length) {
+      const desc = list.map((a) => `${a.label}${a.diff > 0 ? '偏高' : '偏低'}（${Math.round(a.value)}，基线 ${a.baseline}，${a.reason}）`).join('；');
+      alert('need:summary', `她最近${desc}，留意下要不要调手感参数`).catch(() => {});
     }
   }
   // 号主叫停了：叫停前就在刷的这一轮也停下（叫停之后他自己点的、派的照做）
