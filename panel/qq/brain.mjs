@@ -623,8 +623,19 @@ export async function reply(text, { model, fids = [], qq, peer = 'owner', name =
   // 过闸进来的梗图再推一把：她自己的裁决放行的不是背景音，别被「默认潜水」压没了（纯文字批次不打扰）
   const memeHint = free && /\[图片[：:][^\]]*(意思是|情绪[是：]|表情包|梗图)/.test(text)
     ? '\n\n（这张梗图过了你自己的裁决才到你眼前的，不是背景音：先调 search_meme 把图上那个词过一遍梗百科——认识的也查，接得住就直接用一句话接住意思）' : '';
+  // 问「XX 是什么梗 / XX 啥意思」：代码直通梗百科，不赌模型想不想调 search_meme。
+  // 只认明确的词义问句，其它文字聊天仍保持不强制查（看图分支另有 memeHint 推一把）
+  let memeDirect = '';
+  const mq = meme.memeQuestion(text);
+  if (mq) {
+    try {
+      memeDirect = await meme.lookup(mq);
+      const via = memeDirect.startsWith('【群内黑话】') ? '群内黑话' : memeDirect.includes('没有收录') ? '没收录' : memeDirect.includes('（本地词库）') ? '本地词库兜底' : '在线查到';
+      logAction({ kind: 'qq', source: 'bot', detail: `📖 梗百科「${mq.slice(0, 16)}」：${via}` });
+    } catch { /* 直通查不了也不挡正常回复 */ }
+  }
   // 她自己攒的说话素材：B站学的说法 + 号主教过的黑话。跟人设一起放在逐字不变的前缀里（缓存友好），
-  // 词为空时两段都返回空串、前缀不变；有词也只是偶尔用一次，不逼她句句塞梗
+  // 词为空时两段都返回空串、前缀不变；覆盖期先轮全词库，全用过之后才慢慢沉淀成口癖
   const lingoBits = [lingo.lingoText(), socialexp.expText(), meme.memeText()].filter(Boolean).map((s) => `\n\n${s}`).join('');
   const msgs = [
     { role: 'system', content: `${persona()}${mind.personaPatchText()}${lingoBits}\n\n${(() => {
@@ -638,6 +649,7 @@ ${FAV_RULE}\n\n${FACT_RULE}\n\n${llm.UNTRUSTED}` },
     ...(ctxSum ? [{ role: 'system', content: `## 这几天更早聊过的（你记的要点）\n${ctxSum.text}` }] : []),
     ...history(convo),
     { role: 'system', content: await contextText(text, qq, peer) },
+    ...(memeDirect ? [{ role: 'system', content: `【他刚问的这个词，已经替你查过梗百科】\n${memeDirect}\n照「怎么用」用自己的话接一句就好，别把词条当词典念。` }] : []),
     { role: 'user', content: free
       ? `（这是群里大家自己聊的，没人 @ 你，你在旁边看到的${faBits.length ? `；${faBits.join('，')}` : ''}）\n${text}${hint ? `\n\n${hint}` : ''}${batchHint}${memeHint}\n\n想搭腔就写那句（像随手插一句话，短），要接就接这批里最新的话——你之前沉默跳过的话茬已经翻篇了，别回头补答，那样像半天前的事突然接上，很怪。回的时候认清是谁说的：回的不是最后说话的那个人，就在最前面缀 [TO:名字]，程序会自动 @ 他。插嘴的节奏：一两句就收，说过的话别追着补，别人暂时没接你的茬也别往心里去；话题聊得起来就搭，冷场的闲话也不用硬找话说${fa?.saidLast ? '。你上一句刚说完还没人接，照常往下聊就行，想接就接（有人冲你来就应一声，轻轻的，别接火）' : ''}。真没话接就只输出 SKIP——只写这个词本身，不要把你「为什么不说、刚才接的是什么、翻篇了没」的想法写出来，那些是心里想的，不是要说的话。\n\n（真开口了：想发表情包按上面说的频率用 send_sticker，别句句都发；并按「好感打分」的规矩照实缀上该缀的标记——有没有感触、几分，照真实感受来，平平无奇就不缀。）`
       : text + (hint ? `\n\n${hint}` : '') + batchHint +

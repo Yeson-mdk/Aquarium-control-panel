@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA, nowIso, localDate } from '../store.mjs';
+import { seededShuffle } from '../lingo.mjs';
 
 const API = 'https://cnmeme.wiki/api/v1/public/memes';
 const TERMS = join(DATA, 'meme-terms.json'); // 号主教的黑话 { 名称: { meaning, by, at } }
@@ -191,13 +192,43 @@ export async function lookup(query) {
 /**
  * 给 QQ 聊天用：号主教过你的黑话，你认得、能接梗，自己说话也会用（跟 lingo.lingoText 配对）。
  * 只列小词库里确认过的词（不含在线/快照百科——那些靠 search_meme 按需查）。
- * 没有就返回空串，调用方直接忽略，不往 system 里塞废话。
+ * 跟 lingo 一样两段式：还有没用过的词时按日期覆盖轮换，全用过之后才转「自己会用的词」慢慢沉淀口癖；
+ * 同一天稳定（前缀缓存友好），不固定前 8 个。没有就返回空串，调用方直接忽略。
  */
-export function memeText(k = 8) {
+export function memeText(k = 8, today = localDate()) {
   const terms = readTerms();
   const names = Object.keys(terms);
   if (!names.length) return '';
-  return `号主教过你的黑话，已经是你自己会用的词了——别人提到接得住，自己吐槽、调侃的时候顺手就用，想起哪个用哪个：${names.slice(0, k).map((n) => `「${n}」= ${clip(terms[n].meaning, 30)}`).join('；')}`;
+  const unused = seededShuffle(names.filter((n) => !terms[n].used), today);
+  const used = seededShuffle(names.filter((n) => terms[n].used), today);
+  const picked = [...unused, ...used].slice(0, k);
+  const lead = unused.length
+    ? '号主教过你的黑话，先都认熟、试着用起来——别人提到接得住，自己吐槽、调侃的时候顺手就用，想起哪个用哪个：'
+    : '号主教过你的黑话，已经是你自己会用的词了——别人提到接得住，自己吐槽、调侃的时候顺手就用，想起哪个用哪个：';
+  return `${lead}${picked.map((n) => `「${n}」= ${clip(terms[n].meaning, 30)}`).join('；')}`;
+}
+
+/** 直通判定：纯文字里明确问「XX 是什么梗 / XX 啥意思 / XX 什么意思」时，返回要查的词；其余返回空串 */
+const GENERIC_TERM = /^(这个|那个|这些|那些|这|那|它|你|我|他|她|咱|大家|谁|怎么|为什么|为啥|干嘛|干啥|不是|没有|就是|还是|一句|这话|这句|上面|刚才|前面)/;
+export function memeQuestion(raw) {
+  const lines = String(raw || '').split('\n').map((s) => s.replace(/^\[[^\]]+\]\s*/, '').trim()).filter(Boolean);
+  const clean = (s) => {
+    let t = String(s || '').trim().replace(/^[「“"『]+|[」”"』]+$/g, '').trim();
+    t = t.replace(/^(?:他|她|你|我|对方|别人|群里)(?:说|发|提|用|讲)(?:的|了|过)?/, '').trim();
+    t = t.replace(/(?:是|叫|的|了)$/, '').trim();
+    if (t.length < 2 || t.length > 16 || GENERIC_TERM.test(t)) return '';
+    if (/[吗呢啊吧呀么？?！!，,。：:；;\s]/.test(t) || /什么|啥|意思|梗|怎么/.test(t)) return '';
+    return t;
+  };
+  for (const line of lines) {
+    // 带引号优先：「上船」是什么梗 / 她说「上船」啥意思
+    const q = line.match(/[「“"『]([^」“”"『』]{2,16})[」”"』]\s*(?:是|叫)?\s*(?:什么|啥|哪)?\s*(?:梗|意思|含义)/);
+    if (q && clean(q[1])) return clean(q[1]);
+    // 不带引号：上船是什么梗 / 上船啥意思 / 上船是什么意思
+    const m = line.match(/([^\s「」“”"『』，,。！？!?：:、]{2,16})\s*(?:是|叫)?\s*(?:什么|啥|哪)\s*(?:梗|意思|含义)/);
+    if (m && clean(m[1])) return clean(m[1]);
+  }
+  return '';
 }
 
 /** 用了才算会：她真把黑话用进回复了就记一笔（跟 lingo.markUsed 配对，喂回挑词/淘汰） */

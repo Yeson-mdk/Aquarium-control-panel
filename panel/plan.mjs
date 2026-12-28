@@ -91,6 +91,10 @@ const PLAN_TYPES = ['browse', 'browse_like', 'comment', 'diary', 'check', 'rest'
 // reflect_self / idle_wander / worldx_session 不进这张表：产物本身就是一条记忆（worldx 是 kind:watch + domain:physical），不再叠反馈记忆（recordSlotFeedback 见到没映射就跳过）
 const PLAN_FB_KIND = { browse: 'watch', browse_like: 'watch', comment: 'social', diary: 'social', check: 'social' };
 const REPLAN_MAX_PER_DAY = 2;
+// 空回包/解析失败不永久盖章：隔 10 分钟自动重试，最多 2 次（含首次共 3 次），
+// 既避免每 30 秒 tick 烧预算，也不至于一整天按纯时辰表跑（2026-12-23~25 连续三天 08:59 失败）
+const PLAN_RETRY_MAX = 2;
+const PLAN_RETRY_GAP_MS = 10 * 60_000;
 // 内部行为类 type 每天最多几格（今天 todayCounts 里该 kind 的成功次数挡）
 // worldx_session 起步 1 格/天（观察后可调 2）；autopilot 执行成功时会 logAction({kind:'worldx_session'}) 计数
 const INNER_DAILY_MAX = { reflect_self: 1, idle_wander: 1, worldx_session: 1 };
@@ -118,7 +122,7 @@ function planTypeBlocked(type, cfg = readConfig()) {
  * 晨间计划：今天还没跑的时辰各派一个类型 + 可选 goal。
  * replan=true 是重排（叫停解除 / 号主派新活 / 有时辰错过了），只动还没跑的格子，每天最多 2 次。
  * 护栏：白名单外的类型该格回退纯时辰表；撞日上限的类型改 rest；模型没回话/胡说整表回退。
- * 失败也盖 plannedOn 章：别每 30 秒重试烧预算，明天再说。
+ * 失败处理：不盖章也不耗重排额度，隔 10 分钟自动重试（最多 2 次），耗尽才盖章收工。
  * 并发锁：tick 和面板按钮可能同一时刻各触发一次（2026-11-16 一次点击出两条日志的根因）——
  * 生成进行中，别的触发让路、拿在跑这轮的结果，不再并发打两次模型。
  */
@@ -135,7 +139,14 @@ async function runMorningPlan({ now = Date.now(), replan = false } = {}) {
   const state = readState();
   const slots = state.plans[date] || [];
   if (!cfg.morningPlan || !slots.length) return slots;
-  if (!replan && state.plannedOn === date) return slots; // 今天生成过（或失败过）就不重来
+  if (!replan && state.plannedOn === date) return slots; // 今天成功生成过就不重来
+  const retry = state.planRetry?.date === date ? state.planRetry : null;
+  if (!replan && retry && now < Number(retry.nextAt || 0)) return slots; // 重试冷却中，不烧预算
+  if (!replan && retry && Number(retry.count || 0) >= PLAN_RETRY_MAX) {
+    state.plannedOn = date; // 重试耗尽，盖章收工
+    writeState(state);
+    return slots;
+  }
   const targets = slots.filter((s) => s.status === 'pending');
   if (!targets.length) return slots;
   if (replan) {
@@ -167,14 +178,12 @@ async function runMorningPlan({ now = Date.now(), replan = false } = {}) {
   let out = null;
   try {
     out = await llm.chat([
-      { role: 'system', content: `你在给一条B站账号排今天刷B站的计划。今天要安排的时辰：${listed}。每个时辰从这几种里挑一个：browse（随缘刷视频）、browse_like（刷 + 多点赞）、comment（刷 + 评论）、diary（写养鱼日记）、check（看回复和@）、rest（这个时辰歇着不发不刷）、reflect_self（想想最近的事、在心里归纳一下，不刷B站不对外说话）、idle_wander（发呆放空遐想一会，不刷B站不对外说话）${wxRule}。reflect_self 和 idle_wander 每天各最多排一个，多了就换成 rest。${wxCap}昨天做得多的今天排 rest 缓一缓。只输出 JSON：{"slots":[{"key":"时辰","type":"类型","goal":"这个时辰她想干什么，一句以内，没想法就空串"}]}。type 只能是上面${wxOn ? '九' : '八'}个之一，不许编别的。goal 写她自己的动机，不写命令、不提任何人的名字。` },
+      { role: 'system', content: `你在给一条B站账号排今天刷B站的计划。今天要安排的时辰：${listed}。每个时辰从这几种里挑一个：browse（随缘刷视频）、browse_like（刷 + 多点赞）、comment（刷 + 评论）、diary（写养鱼日记）、check（看回复和@）、rest（这个时辰歇着不发不刷）、reflect_self（想想最近的事、在心里归纳一下，不刷B站不对外说话）、idle_wander（发呆放空遐想一会，不刷B站不对外说话）${wxRule}。reflect_self 和 idle_wander 每天各最多排一个，多了就换成 rest。${wxCap}昨天做得多的今天排 rest 缓一缓。只输出 JSON：{"slots":[{"key":"时辰","type":"类型","goal":"这个时辰她想干什么，一句话，20 字以内，没想法就空串"}]}。type 只能是上面${wxOn ? '九' : '八'}个之一，不许编别的。goal 写她自己的动机，不写命令、不提任何人的名字，越短越好。**只输出这一行 JSON，不要思考过程、不要额外文字。**` },
       { role: 'user', content: `她最近的样子：${(m.persona?.text || '').slice(0, 200) || '（还没长出来）'}\n她最近的洞察：${insights.join('；') || '（还没有）'}\n昨天各做了几次：${JSON.stringify(yesterday)}\n待办：${todos.join('；') || '（没有）'}${needHint ? `\n这会儿的心思：${needHint}排计划时顺着倾向选类型（想社交就多排 comment/check，想安静就多排 rest/reflect_self），只是倾向、不是硬规矩，也别因此漏掉必须做的。` : ''}${lowEnergy ? '\n她能量偏低，别排 comment（要评论的时辰换成 rest 或 browse 随缘刷）。' : ''}` },
-    ], { maxTokens: 1600, temperature: 0.7, tag: 'plan' }); // 1600：一格带 60 字 goal 约 75 token，时辰加到 7 个再加 flash 前置就超 800（2026-11-16 实测截断），翻倍留余量
+    ], { maxTokens: 4096, temperature: 0.7, tag: 'plan' }); // 4096：1600 按非思考模型 flash 测的，换成 grok-4.7 / gpt-6.2-sol 后思考链吃满预算 → 空回包或半截 JSON（2026-12-23~25 连续三天 08:59 失败）
   } catch (e) {
     logAction({ kind: 'plan', source: SRC, ok: false, detail: '计划生成失败，今天按纯时辰表跑', error: e.message });
   }
-  state.plannedOn = date;
-  if (replan) { state.replanCount = state.replanCount || {}; state.replanCount[date] = (state.replanCount[date] || 0) + 1; }
 
   let changed = 0;
   let parseFail = false;
@@ -200,16 +209,28 @@ async function runMorningPlan({ now = Date.now(), replan = false } = {}) {
       logAction({ kind: 'plan', source: SRC, ok: false, error: e.message, detail: `计划没解析出来，今天按纯时辰表跑。模型原话：${String(out).slice(0, 120)}` });
     }
   }
-  writeState(state);
   if (changed) {
+    state.plannedOn = date;
+    delete state.planRetry;
+    if (replan) { state.replanCount = state.replanCount || {}; state.replanCount[date] = (state.replanCount[date] || 0) + 1; }
     logAction({
       kind: 'plan', source: SRC,
       detail: `${replan ? '重排' : '晨间'}计划：${slots.filter((s) => s.type).map((s) => `${s.label}=${s.type}${s.goal ? `「${s.goal}」` : ''}${s.replanned ? '（重排）' : ''}`).join('，')}`,
     });
-  } else if (!parseFail) {
-    // 零命中静默是排查黑洞（2026-11-16 周末两天零晨间计划，和「开关关着」完全无法区分）：跑了但没排上也留痕
-    logAction({ kind: 'plan', source: SRC, ok: false, detail: `${replan ? '重排' : '晨间'}计划跑了，但模型没给出能用的安排（${out ? `时辰全对不上，原话：${String(out).slice(0, 80)}` : '没回话'}），今天按纯时辰表跑` });
+  } else {
+    // 失败不盖章、不耗重排额度：10 分钟后自动重试，最多 2 次，耗尽才盖章
+    if (!replan) {
+      const prev = state.planRetry?.date === date ? state.planRetry : { count: 0 };
+      const count = Number(prev.count || 0) + 1;
+      state.planRetry = { date, count, nextAt: now + PLAN_RETRY_GAP_MS };
+      if (count >= PLAN_RETRY_MAX) state.plannedOn = date;
+    }
+    if (!parseFail) {
+      // 零命中静默是排查黑洞（2026-11-16 周末两天零晨间计划，和「开关关着」完全无法区分）：跑了但没排上也留痕
+      logAction({ kind: 'plan', source: SRC, ok: false, detail: `${replan ? '重排' : '晨间'}计划跑了，但模型没给出能用的安排（${out ? `时辰全对不上，原话：${String(out).slice(0, 80)}` : '没回话'}），今天按纯时辰表跑` });
+    }
   }
+  writeState(state);
   return slots;
 }
 

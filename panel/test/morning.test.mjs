@@ -46,6 +46,7 @@ function seedSlots() {
   st.plans = { [today]: slots };
   st.plannedOn = null; // 每个用例自己管「今天生成过没有」
   st.replanCount = {};
+  delete st.planRetry;
   store.writeState(st);
   return slots;
 }
@@ -80,7 +81,7 @@ test('3.1 晨间计划：白名单外的类型该格回退、撞日上限的类�
   assert.doesNotMatch(sent, /主动找人说话/, '不放例句（例句会被复读）');
 });
 
-test('3.1 模型胡说八道：整表回退默认 + 落一条日志（带原文好排查）+ 今天不再重试', async () => {
+test('3.1 模型胡说八道：整表回退默认 + 落一条日志（带原文好排查）+ 冷却期内不重复烧预算', async () => {
   seedSlots();
   llmQueue.push({ content: '今天天气不错呀' });
   const plan = await auto.morningPlan();
@@ -89,10 +90,10 @@ test('3.1 模型胡说八道：整表回退默认 + 落一条日志（带原文�
   assert.equal(last.kind, 'plan');
   assert.match(last.detail, /失败|没解析出来/);
   assert.match(last.detail, /今天天气不错/, '日志带上模型原话，排查不用猜');
-  assert.equal(store.readState().plannedOn, today, '失败也盖章：别 30 秒一重试烧预算');
+  assert.equal(store.readState().plannedOn, null, '首次失败不盖章，留着 10 分钟后重试');
   const n = llmCalls.length;
   await auto.morningPlan();
-  assert.equal(llmCalls.length, n, '失败过也不再调模型');
+  assert.equal(llmCalls.length, n, '冷却期内不重复调模型，别 30 秒一重试烧预算');
 });
 
 test('3.1b JSON 截在半个字段也能救回完整的时辰（2026-11-18 14:22 回归）', async () => {
@@ -318,29 +319,44 @@ test('B3 meta_review：没跑过格子不炸；坏 JSON 不写记忆', async () 
   assert.equal(memory.memoryView(100).total, before, '坏 JSON 不写记忆');
 });
 
-test('晨间计划静默失败要留痕：模型给的时辰全对不上（changed=0）不再无声——2026-11-16 排查周末两天零晨间计划，这条路径什么日志都不留', async () => {
+test('晨间计划静默失败要留痕 + 有限重试：不永久盖章、不每 30 秒烧预算、耗尽才收工', async () => {
   seedSlots();
   llmQueue.push({ content: JSON.stringify({ slots: [{ key: '不存在的时辰', type: 'browse', goal: 'x' }] }) });
   const plan = await auto.morningPlan();
-  assert.equal(store.readState().plannedOn, today, 'plannedOn 照样盖章（当天不重试，这是设计）');
+  assert.equal(store.readState().plannedOn, null, '首次失败不盖章，留着重试');
+  assert.equal(store.readState().planRetry.count, 1, '记了一次失败');
   assert.ok(plan.every((s) => !s.type), '格子全没排上类型');
   assert.ok(store.readActions().slice(-3).some((a) => /一个格子都没排上|没给出能用的安排/.test(a.detail)),
     '动态里必须有痕迹：跑了但没排上，跟「开关关着」「没跑」要能区分');
-  // 模型压根没回话（空串，重试后仍空）也一样要留痕
-  seedSlots();
-  llmQueue.push({ content: '' }, { content: '' }); // 两份：200 空回话会重试一次，两份都空才认
+  // 10 分钟冷却内不调模型（tick 每 30 秒跑一次，不能每次都烧预算）
+  const before = llmCalls.length;
   await auto.morningPlan();
+  assert.equal(llmCalls.length, before, '冷却期内不调模型');
+  // 过了 10 分钟重试：空回话也留痕，两次失败后盖章收工
+  llmQueue.push({ content: '' }, { content: '' });
+  await auto.morningPlan({ now: Date.now() + 11 * 60_000 });
   assert.ok(store.readActions().slice(-3).some((a) => /没回话/.test(a.detail)), '空回话也有痕迹');
+  assert.equal(store.readState().plannedOn, today, '重试耗尽才盖章');
 });
 
-test('晨间计划的输出预算要装得下 7 个时辰的 JSON：max_tokens ≥ 1600——800 在时辰加多后必截断（2026-11-16 实测 7 格截在「随缘刷」中间）', async () => {
+test('晨间计划截断 JSON 靠 looseJson 救回：截在对象开头不报 Expected ":"（2026-12-25 08:59 实测）', async () => {
+  seedSlots();
+  // 复刻线上原话：第二条截在半截 goal 里；再试一条截在对象刚开头 {"key
+  llmQueue.push({ content: '{"slots":[{"key":"辰","type":"check","goal":"看看有没有新回复"},{"key":"午","type":"rest","goal":"这会儿社交劲头低，想安静歇一' });
+  const plan = await auto.morningPlan();
+  assert.equal(plan[0].type, 'check', '第一条救回');
+  assert.equal(plan[1].type, 'rest', '第二条也救回');
+  assert.equal(store.readState().plannedOn, today, '成功盖章');
+});
+
+test('晨间计划的输出预算要装得下思考型模型的输出：max_tokens ≥ 4096——1600 在 grok-4.7 / gpt-6.2-sol 上被思考链吃满（2026-12-23~25 连续三天 08:59 失败）', async () => {
   seedSlots();
   llmQueue.push({ content: '{}' });
   const before = llmCalls.length;
   await auto.morningPlan();
   const sent = llmCalls.slice(before).at(-1);
   assert.ok(sent, '调了模型');
-  assert.ok(sent.max_tokens >= 1600, `max_tokens 要 ≥1600（实际 ${sent.max_tokens}）——一格带 goal 约 75 token，7 格加 flash 前置就超 800`);
+  assert.ok(sent.max_tokens >= 4096, `max_tokens 要 ≥4096（实际 ${sent.max_tokens}）`);
 });
 
 test('morningPlan 并发重入只跑一次：tick 和按钮撞车时（2026-11-16 一次点击出两条日志的根因），进行中别的触发让路', async () => {

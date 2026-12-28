@@ -38,20 +38,33 @@ test('absorb：新的记下、又见到的加次数、30 天没见的忘掉', ()
   assert.equal(r.forgot, 1);
 });
 
-test('lingoText：没学会就是空的；有词时给口癖提示带意思和例句', () => {
+test('lingoText：没学会就是空的；覆盖期先熟悉全词库，全用过之后才转口癖措辞', () => {
   assert.equal(lingo.lingoText(), '');
   const f = join(DATA, 'lingo.json');
-  writeFileSync(f, JSON.stringify({ words: [
+  const words = [
     { phrase: '破防了', meaning: '心态崩了', example: '这波直接破防了', at: '2026-11-01', last: '2026-11-01', n: 3 },
-  ] }));
+    { phrase: '绝绝子', meaning: '特别好', example: '', at: '2026-11-01', last: '2026-11-01', n: 1 },
+  ];
+  writeFileSync(f, JSON.stringify({ words }));
   try {
     const t = lingo.lingoText();
     assert.match(t, /破防了/);
     assert.match(t, /心态崩了/);
     assert.match(t, /这波直接破防了/, '例句带上，照着学用法');
-    assert.match(t, /口癖/, '主动口吻：是自己说话会带的，不是被动词典');
+    assert.match(t, /先都试着用起来/, '覆盖期：还没全用过，不急着立口癖');
+    assert.ok(!/已经是你自己的口癖/.test(t));
     assert.ok(!/别硬凑|冒一次就刚好/.test(t), '不再压着不让用');
+    writeFileSync(f, JSON.stringify({ words: words.map((w) => ({ ...w, used: 2 })) }));
+    assert.match(lingo.lingoText(), /已经是你自己的口癖/, '全词库用过一轮后才沉淀成口癖');
   } finally { rmSync(f, { force: true }); }
+});
+
+test('pickCoverageDaily：还有没用过的词时只挑未用词，全用过之后交回模型自选', () => {
+  const words = [1, 2, 3, 4, 5].map((i) => ({ phrase: `词${i}`, meaning: 'x', at: '2026-11-01', last: '2026-11-01', n: 1, ...(i <= 2 ? { used: 1 } : {}) }));
+  const a = lingo.pickCoverageDaily({ words }, ['词1', '词2', '词3'], 3, '2026-11-20');
+  assert.deepEqual(a.map((w) => w.phrase), ['词3', '词4', '词5'], '覆盖阶段：模型挑的已用词换成未用词');
+  const b = lingo.pickCoverageDaily({ words: words.map((w) => ({ ...w, used: 1 })) }, ['词1', '词2'], 3, '2026-11-20');
+  assert.deepEqual(b.map((w) => w.phrase), ['词1', '词2'], '全用过之后：按模型挑的来，慢慢形成口癖');
 });
 
 test('pickDaily：睡前挑的一直优先、无效词滤掉；词都被忘掉才回落轮换，同一天选词稳定', () => {

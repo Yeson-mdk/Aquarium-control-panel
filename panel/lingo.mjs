@@ -8,9 +8,10 @@
  *     已经会的又见到了就算「又碰到一次」。45 天没再碰到的慢慢忘掉，最多记 50 个。
  *  3. 用（lingoText）：挑几个说法端到聊天眼前——睡前反思时她自己挑 3 个「明天想试着用起来的」，
  *     一直优先用到下次睡前重挑（没挑成才按日期轮换，同一天稳定，前缀缓存不受影响）。
- *     措辞是主动口吻：这是她自己的口癖，不是「别人提到才接」的词典。带例句，照着学用法。
- *     新学会的也写进 DSH 记忆，QQ 里的她也会知道。
- *  4. 用了才算会（markUsed）：回复文本里真用上了就记一笔（used/usedAt），喂回第二天睡前挑词。
+ *     两段式：还有没用过的词时先覆盖全词库（措辞是「先试着用起来」）；全都用过一轮之后才转成
+ *     主动口吻的「自己的口癖」，慢慢沉淀。带例句，照着学用法。新学会的也写进 DSH 记忆，QQ 里的她也会知道。
+ *  4. 用了才算会（markUsed）：回复文本里真用上了就记一笔（used/usedAt），喂回第二天睡前挑词；
+ *     used 只决定覆盖阶段何时结束、以及沉淀阶段挑词的软参考，不冷却、不封顶——口癖是目标。
  *
  * 只从B站学。号主的口头禅由 QQ 里的她用记忆工具自己记（AGENTS.md），不拿到B站公开评论里用。
  * 脏话、引战、地域黑、擦边的不学。数据在 data/lingo.json。
@@ -106,6 +107,7 @@ export async function learn({ remember, today = localDate() } = {}) {
 ${l.inbox.map((t) => `- ${llm.fence(t, 80)}`).join('\n')}
 
 你已经会的说法（碰到=在评论区见到的次数，用过=聊天里真用过的次数）：${l.words.map((w) => `「${w.phrase}」=${w.meaning}（碰到${w.n}次、${w.used ? `用过${w.used}次` : '还没用过'}）`).join('；') || '（还没有）'}
+${l.words.filter((w) => !w.used).length ? `覆盖阶段：还有 ${l.words.filter((w) => !w.used).length} 个说法没在聊天里用过，明天想用的请只从没用过的里挑` : '沉淀阶段：每个说法都用过一轮了，从自己真顺手的里挑，慢慢变成口癖'}
 
 挑出 0~5 个**新的**、网友之间在流行的说法（梗、口头禅、新词、固定句式），你得看得懂它什么意思。
 普通词、整句话、人名、脏话、引战、地域黑、擦边、骂人的都不要；求赞、求关注、求三连这类引流句式也不要。已经会的说法今天又见到了，放进 seen。
@@ -118,7 +120,7 @@ ${l.inbox.map((t) => `- ${llm.fence(t, 80)}`).join('\n')}
     return null;
   }
   const { words, fresh, forgot } = absorb(l, j, today);
-  const daily = pickPhrases({ words }, j?.daily, 3).map((w) => w.phrase);
+  const daily = pickCoverageDaily({ words }, j?.daily, 3, today).map((w) => w.phrase);
   writeLingo({ ...l, inbox: [], words, daily: { date: today, phrases: daily } });
   if (remember) for (const w of fresh) remember(`我（肥鱼）在B站学了个新说法：「${w.phrase}」，${w.meaning}`);
   return { fresh, forgot, daily };
@@ -139,7 +141,7 @@ export function pickDaily(l, k = 5, today = localDate()) {
       .slice(0, k);
     if (picked.length) return picked;
   }
-  return seededShuffle(words, today).slice(0, k); // 同一天选词稳定（逐字不变的前缀才吃得到缓存）
+  return coverageOrder(words, today).slice(0, k); // 回落也先覆盖没用过的；同一天选词稳定
 }
 
 /** 从候选短语里挑出词库里真有的（learn 睡前挑词用；纯函数方便测） */
@@ -153,8 +155,34 @@ export function pickPhrases(l, phrases, k) {
   return out;
 }
 
+/**
+ * 睡前挑「明天想用的」：覆盖阶段先保证没用过的词轮到，全词库用过一轮后才交回模型自选沉淀口癖。
+ * 纯函数方便测。
+ */
+export function pickCoverageDaily(l, phrases, k, today = localDate()) {
+  const picked = pickPhrases(l, phrases, k);
+  const uncovered = coverageOrder(l.words, today).filter((w) => !w.used);
+  if (!uncovered.length) return picked;
+  const out = picked.filter((w) => !w.used); // 覆盖阶段：模型挑的已用词先不进 daily
+  for (const w of uncovered) {
+    if (out.length >= k) break;
+    if (!out.includes(w)) out.push(w);
+  }
+  for (const w of picked) { // 未用词不够填满 k 时，用模型挑的已用词补位
+    if (out.length >= k) break;
+    if (!out.includes(w)) out.push(w);
+  }
+  return out;
+}
+
+/** 先未用过、再已用过，各自按日期洗牌：先覆盖全词库，之后再沉淀成口癖；同一天稳定 */
+export function coverageOrder(words, today = localDate()) {
+  const a = words || [];
+  return [...seededShuffle(a.filter((w) => !w.used), today), ...seededShuffle(a.filter((w) => w.used), today)];
+}
+
 /** 以日期字符串做种子的洗牌：同一天同一份词表 → 同一个结果 */
-function seededShuffle(arr, seed) {
+export function seededShuffle(arr, seed) {
   let h = 2166136261;
   for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
   const next = () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return (h >>> 0) / 4294967296; };
@@ -163,11 +191,23 @@ function seededShuffle(arr, seed) {
   return a;
 }
 
-/** 给写评论、接话用：今天轮到的几个说法。主动口吻——是她自己的口癖，不是「别人提到才接」的词典 */
+/** 给写评论、接话用：今天轮到的几个说法。覆盖期先熟悉全词库，全用过之后才转「自己的口癖」 */
 export function lingoText(k = 5, today = localDate()) {
-  const words = pickDaily(readLingo(), k, today);
-  if (!words.length) return '';
-  return `你最近在B站学会的说法，已经是你自己的口癖——说话时自然带出来就好，吐槽、夸东西、表达无语的时候顺手就用，别解释意思，想起哪个用哪个：${words.map((w) => `「${w.phrase}」= ${w.meaning}${w.example ? `（比如：${w.example}）` : ''}`).join('；')}`;
+  const l = readLingo();
+  const all = l.words || [];
+  if (!all.length) return '';
+  const words = pickDaily(l, k, today);
+  // daily 通常只有 3 个，剩下槽位按覆盖优先补齐，让全词库早点轮一遍；同一天稳定
+  if (words.length < k) {
+    for (const w of coverageOrder(all, today)) {
+      if (words.length >= k) break;
+      if (!words.includes(w)) words.push(w);
+    }
+  }
+  const lead = all.every((w) => w.used)
+    ? '你最近在B站学会的说法，已经是你自己的口癖——说话时自然带出来就好，吐槽、夸东西、表达无语的时候顺手就用，别解释意思，想起哪个用哪个：'
+    : '你最近在B站学会的说法，先都试着用起来、熟悉一遍——说话时顺手带出来就好，别解释意思，想起哪个用哪个：';
+  return `${lead}${words.map((w) => `「${w.phrase}」= ${w.meaning}${w.example ? `（比如：${w.example}）` : ''}`).join('；')}`;
 }
 
 /** 用了才算会：她真把学过的说法用进回复了就记一笔（喂回睡前挑词——用得上的优先留，一直用不上的换掉） */

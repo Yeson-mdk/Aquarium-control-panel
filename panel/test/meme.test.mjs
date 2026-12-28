@@ -77,6 +77,34 @@ test('memeText：没教过就是空的；教过的黑话给聊天提示带意思
   } finally { rmSync(f, { force: true }); }
 });
 
+test('memeText：未用过的黑话按日期覆盖轮换，全用过之后才转口癖措辞', async () => {
+  const { writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const f = join(DATA, 'meme-terms.json');
+  const terms = Object.fromEntries(['甲词', '乙词', '丙词', '丁词', '戊词', '己词', '庚词', '辛词', '壬词', '癸词']
+    .map((n) => [n, { meaning: '意思', by: '号主', at: '2026-11-01' }]));
+  writeFileSync(f, JSON.stringify(terms));
+  try {
+    const a = meme.memeText(3, '2026-11-20');
+    const b = meme.memeText(3, '2026-11-21');
+    assert.match(a, /先都认熟/);
+    assert.notEqual(a, b, '不同日期轮换，不固定前 3 个');
+    assert.equal(meme.memeText(3, '2026-11-20'), a, '同一天稳定（前缀缓存友好）');
+    writeFileSync(f, JSON.stringify(Object.fromEntries(Object.entries(terms).map(([n, e]) => [n, { ...e, used: 1 }]))));
+    assert.match(meme.memeText(3, '2026-11-20'), /已经是你自己会用的词了/);
+  } finally { rmSync(f, { force: true }); }
+});
+
+test('memeQuestion：只直通明确的词义问句，不误伤普通聊天', () => {
+  assert.equal(meme.memeQuestion('上船是什么梗'), '上船');
+  assert.equal(meme.memeQuestion('「大水理论」啥意思'), '大水理论');
+  assert.equal(meme.memeQuestion('他说的上船是什么意思'), '上船');
+  assert.equal(meme.memeQuestion('[小零同学] 上船是什么梗啊'), '上船');
+  assert.equal(meme.memeQuestion('你什么意思'), '');
+  assert.equal(meme.memeQuestion('这个梗什么意思'), '');
+  assert.equal(meme.memeQuestion('随便聊聊'), '');
+});
+
 test('在线连不上 → 本地兜底；本地也没有 → 未收录 + 10 分钟不重查', async () => {
   globalThis.fetch = async () => { throw new Error('网络炸了'); };
   assert.match(await meme.lookup('说个本地梗'), /【梗百科】本地梗/);

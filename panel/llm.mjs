@@ -766,14 +766,27 @@ function closeJson(body) {
       else if (ch === '\\') esc = true;
       else if (ch === '"') inStr = false;
     } else if (ch === '"') inStr = true;
-    else if (ch === '{' || ch === '[') stack.push(ch);
+    else if (ch === '{' || ch === '[') stack.push({ ch });
     else if (ch === '}' || ch === ']') stack.pop();
   }
   let t = body.replace(/\\$/, '');
   if (inStr) t += '"';
-  // 「"key":」「"key"」这种只剩半截的键丢掉；末尾逗号丢掉
-  t = t.replace(/,\s*"[^"]*"\s*:?\s*$/, '').replace(/[,:]\s*$/, '');
-  return t + stack.reverse().map((c) => (c === '{' ? '}' : ']')).join('');
+  // 反复剥掉尾部不完整的成员（最多 3 轮）：
+  //  1) 逗号后的「"key":」「"key"」：删掉半截键，保留前面的完整条目；
+  //  2) 对象开头的「{" / {"ke / {"key":」：原正则只认逗号，会留下空键导致
+  //     「Expected ':' after property name」（2026-12-25 08:59 晨间计划实测），
+  //     这里连未闭合的 { 一起丢，并同步弹出栈。
+  for (let i = 0; i < 3; i++) {
+    const prev = t;
+    t = t.replace(/,\s*"[^"]*"\s*:?\s*$/, '');
+    if (/\{\s*"[^"]*"\s*:?\s*$/.test(t)) {
+      t = t.replace(/\{\s*"[^"]*"\s*:?\s*$/, '');
+      if (stack.length && stack[stack.length - 1].ch === '{') stack.pop();
+    }
+    t = t.replace(/[,:]\s*$/, '');
+    if (t === prev) break;
+  }
+  return t + stack.reverse().map((c) => (c.ch === '{' ? '}' : ']')).join('');
 }
 
 export async function parseTask(note) {

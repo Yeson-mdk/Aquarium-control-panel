@@ -395,6 +395,23 @@ test('brain.reply：B站学的说法 + 号主教的黑话都进 system，让她�
   } finally { rmSync(lf, { force: true }); rmSync(mf, { force: true }); }
 });
 
+test('brain.reply：问「XX 是什么梗」直通梗百科，结果喂进上下文不用模型自己调工具', async () => {
+  const store = await import('../store.mjs');
+  const { writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const mf = join(store.DATA, 'meme-terms.json');
+  writeFileSync(mf, JSON.stringify({ 上船: { meaning: '加入了某个坑', by: '号主', at: '2026-11-01' } }));
+  llmQueue.push({ content: '哦那个呀，就是入坑啦[FAV:{"d":0,"why":"闲聊"}]' });
+  try {
+    const ent = owner.logChat({ from: 'owner', text: '上船是什么梗' });
+    await brain.reply('上船是什么梗', { fids: [ent.fid] });
+    const sys = llmCalls.at(-1).messages.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n');
+    assert.match(sys, /已经替你查过梗百科/, '词义问句直通查好塞进上下文');
+    assert.match(sys, /加入了某个坑/, '查到的释义带进来了');
+    assert.equal(llmQueue.length, 0, '一轮就回完，不额外多一次工具决策');
+  } finally { rmSync(mf, { force: true }); }
+});
+
 test('事实铁律（阶段〇）：以前的事只认真有的', async () => {
   llmQueue.push({ content: '嗯嗯，你一说我就想起来了[FAV:{"d":0,"why":"闲聊"}]' });
   const ent = owner.logChat({ from: 'owner', text: '还记得咱们上次聊的那个吗' });
